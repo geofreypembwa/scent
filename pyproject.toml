@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scent-desktop"
+version = "0.1.0"
+description = "A native GNOME desktop customization suite"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pygobject>=3.46.0",
+]
+
+[project.scripts]
+scent = "scent.app:main"
+
+[tool.setuptools.packages.find]
+include = ["scent*"]
+
+[tool.setuptools.data-files]
+"share/applications" = ["data/com.brisk.desktop.scent.desktop"]

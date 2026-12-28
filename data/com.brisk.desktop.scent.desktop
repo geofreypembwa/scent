@@ -2,10 +2,11 @@
 Name=Scent
 Comment=Native desktop customization for Linux and GNOME
 Exec=scent
-Icon=preferences-desktop-theme-symbolic
+TryExec=scent
+Icon=com.brisk.desktop.scent
 Terminal=false
 Type=Application
-Categories=GNOME;GTK;Settings;DesktopSettings;Utility;
+Categories=GNOME;GTK;Settings;DesktopSettings;
 Keywords=Customize;Tweaks;Desktop;Theme;Window;GNOME;
 StartupNotify=true
 StartupWMClass=com.brisk.desktop.scent

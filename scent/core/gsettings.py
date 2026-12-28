@@ -22,9 +22,30 @@ SCHEMA_INTERFACE = "org.gnome.desktop.interface"
 SCHEMA_TOUCHPAD = "org.gnome.desktop.peripherals.touchpad"
 SCHEMA_MUTTER = "org.gnome.mutter"
 SCHEMA_SHELL = "org.gnome.shell"
-SCHEMA_DASH_TO_DOCK = "org.gnome.shell.extensions.dash-to-dock"
+SCHEMA_WM_KEYBINDINGS = "org.gnome.desktop.wm.keybindings"
+SCHEMA_MOUSE = "org.gnome.desktop.peripherals.mouse"
+SCHEMA_KEYBOARD = "org.gnome.desktop.peripherals.keyboard"
+SCHEMA_BACKGROUND = "org.gnome.desktop.background"
+SCHEMA_SCREENSAVER = "org.gnome.desktop.screensaver"
+SCHEMA_INPUT_SOURCES = "org.gnome.desktop.input-sources"
+SCHEMA_CALENDAR = "org.gnome.desktop.calendar"
+SCHEMA_DATETIME = "org.gnome.desktop.datetime"
+SCHEMA_NOTIFICATIONS = "org.gnome.desktop.notifications"
 
-SUPPORTED_TYPES = ("b", "s", "d", "i")
+SUPPORTED_TYPES = (
+    "b",
+    "s",
+    "d",
+    "i",
+    "u",
+    "x",
+    "t",
+    "as",
+    "ai",
+    "au",
+    "ad",
+    "a(ss)",
+)
 
 
 @dataclass(frozen=True)
@@ -65,13 +86,64 @@ class SettingState:
         return cls(value=data["value"], user_set=data["user_set"])
 
 
+_INTEGER_TYPES: dict[str, tuple[int, int]] = {
+    "i": (-(2**31), 2**31 - 1),
+    "u": (0, 2**32 - 1),
+    "x": (-(2**63), 2**63 - 1),
+    "t": (0, 2**64 - 1),
+}
+_SEQUENCE_TYPES = ("as", "ai", "au", "ad", "a(ss)")
+
+
 def _type_label(value_type: str) -> str:
     return {
         "b": "boolean",
         "s": "string",
         "d": "number",
         "i": "integer",
+        "u": "unsigned integer",
+        "x": "64-bit integer",
+        "t": "64-bit unsigned integer",
+        "as": "string list",
+        "ai": "integer list",
+        "au": "unsigned integer list",
+        "ad": "number list",
+        "a(ss)": "string pair list",
     }.get(value_type, value_type)
+
+
+def _checked_number(
+    type_name: str,
+    value: Any,
+    spec: SettingSpec,
+    *,
+    as_float: bool,
+) -> float | int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InvalidSettingError(f"{type_name} expects a number")
+    result = float(value) if as_float else int(value)
+    if as_float and not math.isfinite(result):
+        raise InvalidSettingError(f"{type_name} must be a finite number")
+    if not as_float and isinstance(value, float) and not value.is_integer():
+        raise InvalidSettingError(f"{type_name} expects an integer")
+    if spec.minimum is not None and result < spec.minimum:
+        raise InvalidSettingError(f"{type_name} must be at least {spec.minimum}")
+    if spec.maximum is not None and result > spec.maximum:
+        raise InvalidSettingError(f"{type_name} must be at most {spec.maximum}")
+    return result
+
+
+def _checked_integer(type_name: str, value: Any, spec: SettingSpec) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise InvalidSettingError(f"{type_name} expects an integer")
+    low, high = _INTEGER_TYPES[spec.value_type]
+    low = max(low, int(spec.minimum)) if spec.minimum is not None else low
+    high = min(high, int(spec.maximum)) if spec.maximum is not None else high
+    if value < low:
+        raise InvalidSettingError(f"{type_name} must be at least {low}")
+    if value > high:
+        raise InvalidSettingError(f"{type_name} must be at most {high}")
+    return value
 
 
 def coerce_value(spec: SettingSpec, value: Any) -> Any:
@@ -92,25 +164,56 @@ def coerce_value(spec: SettingSpec, value: Any) -> Any:
         return value
 
     if spec.value_type == "d":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise InvalidSettingError(f"{type_name} expects a number")
-        result = float(value)
-        if not math.isfinite(result):
-            raise InvalidSettingError(f"{type_name} must be a finite number")
-        if spec.minimum is not None and result < spec.minimum:
-            raise InvalidSettingError(f"{type_name} must be at least {spec.minimum}")
-        if spec.maximum is not None and result > spec.maximum:
-            raise InvalidSettingError(f"{type_name} must be at most {spec.maximum}")
-        return result
+        return _checked_number(type_name, value, spec, as_float=True)
 
-    if spec.value_type == "i":
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise InvalidSettingError(f"{type_name} expects an integer")
-        if spec.minimum is not None and value < spec.minimum:
-            raise InvalidSettingError(f"{type_name} must be at least {spec.minimum}")
-        if spec.maximum is not None and value > spec.maximum:
-            raise InvalidSettingError(f"{type_name} must be at most {spec.maximum}")
-        return value
+    if spec.value_type in _INTEGER_TYPES:
+        return _checked_integer(type_name, value, spec)
+
+    if spec.value_type in _SEQUENCE_TYPES:
+        if not isinstance(value, (list, tuple)):
+            raise InvalidSettingError(f"{type_name} expects a list")
+        if spec.value_type == "as":
+            if not all(isinstance(item, str) for item in value):
+                raise InvalidSettingError(f"{type_name} expects a list of strings")
+            return list(value)
+        if spec.value_type in ("ai", "au"):
+            low, high = _INTEGER_TYPES["i" if spec.value_type == "ai" else "u"]
+            items: list[int] = []
+            for item in value:
+                if isinstance(item, bool) or not isinstance(item, int):
+                    raise InvalidSettingError(
+                        f"{type_name} expects a list of integers"
+                    )
+                if not low <= item <= high:
+                    raise InvalidSettingError(
+                        f"{type_name} contains an out-of-range integer: {item}"
+                    )
+                items.append(item)
+            return items
+        if spec.value_type == "ad":
+            items = []
+            for item in value:
+                if isinstance(item, bool) or not isinstance(item, (int, float)):
+                    raise InvalidSettingError(f"{type_name} expects a list of numbers")
+                number = float(item)
+                if not math.isfinite(number):
+                    raise InvalidSettingError(
+                        f"{type_name} must contain only finite numbers"
+                    )
+                items.append(number)
+            return items
+        pairs: list[tuple[str, str]] = []
+        for item in value:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                raise InvalidSettingError(
+                    f"{type_name} expects a list of two-string tuples"
+                )
+            if not all(isinstance(part, str) for part in item):
+                raise InvalidSettingError(
+                    f"{type_name} expects a list of two-string tuples"
+                )
+            pairs.append((item[0], item[1]))
+        return pairs
 
     raise InvalidSettingError(
         f"{type_name} uses unsupported GSettings type {_type_label(spec.value_type)!r}"
@@ -244,6 +347,10 @@ class GioSettingsBackend(SettingsBackend):
             return GLib.Variant.new_double(value)
         if spec.value_type == "i":
             return GLib.Variant.new_int32(value)
+        if spec.value_type == "u":
+            return GLib.Variant.new_uint32(value)
+        if spec.value_type in SUPPORTED_TYPES:
+            return GLib.Variant(spec.value_type, value)
         raise InvalidSettingError(f"Unsupported GSettings type {spec.value_type!r}")
 
     def get(self, schema_id: str, key: str) -> Any:

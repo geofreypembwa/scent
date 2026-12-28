@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
 import unittest
 from collections import defaultdict
@@ -28,6 +29,7 @@ from scent.core.errors import (
     LayoutError,
     RecoveryError,
     SettingWriteError,
+    SettingsUnavailableError,
     TransactionError,
     UnknownControlError,
     ValidationError,
@@ -51,14 +53,25 @@ from scent.core.layout import (
     state_to_button_layout,
     window_button_state,
 )
-from scent.core.ledger import parse_target
+from scent.core.ledger import CSS_RESOURCE_ID, LedgerRecord, parse_target
 from scent.core.paths import AppPaths
 from scent.core.profiles import PROFILE_FORMAT, PROFILE_VERSION, ProfileManager
+from scent.core.providers import (
+    CSS_RESOURCE_ID as PROVIDER_CSS_RESOURCE_ID,
+    CssProvider,
+    GSettingsProvider,
+    ResourceAction,
+    css_snapshot_changed,
+    expected_css_snapshot,
+    resource_id_for_target,
+    target_for_resource_id,
+)
 from scent.core.registry import (
     CONTROLS,
     CSS_CONTROLS,
     CSS_SNIPPETS,
     SETTING_CONTROLS,
+    choice_options,
     list_presets,
 )
 from scent.core.service import ControlService
@@ -112,31 +125,38 @@ def default_specs() -> dict[str, SettingSpec]:
         "system.dynamic_workspaces": ("b", True, None),
         "system.hot_corner": ("b", True, None),
     }
+    backend = GioSettingsBackend()
     specs: dict[str, SettingSpec] = {}
-    for control_id, (value_type, default, choices) in definitions.items():
-        control = CONTROLS[control_id]
+    for control in SETTING_CONTROLS:
         assert control.target is not None
-        minimum = None
-        maximum = None
-        if control_id == "appearance.text_scale":
-            minimum, maximum = 0.5, 3.0
-        elif control_id == "system.pointer_speed":
-            minimum, maximum = -1.0, 1.0
-        specs[target_id(control_id)] = SettingSpec(
-            schema_id=control.target.schema_id,
-            key=control.target.key,
-            value_type=value_type,
-            default=default,
-            choices=choices,
-            minimum=minimum,
-            maximum=maximum,
-        )
+        if control.id in definitions:
+            value_type, default, choices = definitions[control.id]
+            minimum = None
+            maximum = None
+            if control.id == "appearance.text_scale":
+                minimum, maximum = 0.5, 3.0
+            elif control.id == "system.pointer_speed":
+                minimum, maximum = -1.0, 1.0
+            spec = SettingSpec(
+                schema_id=control.target.schema_id,
+                key=control.target.key,
+                value_type=value_type,
+                default=default,
+                choices=choices,
+                minimum=minimum,
+                maximum=maximum,
+            )
+        else:
+            spec = backend.describe(control.target.schema_id, control.target.key)
+        specs[control.target.identifier] = spec
     return specs
 
 
 class FakeBackend(SettingsBackend):
-    def __init__(self):
+    def __init__(self, unavailable_controls=()):
         self.specs = default_specs()
+        for control_id in unavailable_controls:
+            self.specs.pop(target_id(control_id), None)
         self.values = {identifier: spec.default for identifier, spec in self.specs.items()}
         self.user_set: set[str] = set()
         self.fail_set_values: dict[str, set[object]] = defaultdict(set)
@@ -159,7 +179,13 @@ class FakeBackend(SettingsBackend):
             self.user_set.discard(identifier)
 
     def describe(self, schema_id: str, key: str) -> SettingSpec:
-        return self.specs[self._id(schema_id, key)]
+        identifier = self._id(schema_id, key)
+        try:
+            return self.specs[identifier]
+        except KeyError as exc:
+            raise SettingsUnavailableError(
+                f"GSettings key {identifier} is not installed"
+            ) from exc
 
     def get(self, schema_id: str, key: str):
         return self.values[self._id(schema_id, key)]
@@ -167,7 +193,9 @@ class FakeBackend(SettingsBackend):
     def set(self, schema_id: str, key: str, value) -> None:
         identifier = self._id(schema_id, key)
         normalized = self.validate(schema_id, key, value)
-        if identifier in self.fail_set_always or normalized in self.fail_set_values[identifier]:
+        if identifier in self.fail_set_always or any(
+            normalized == failed for failed in self.fail_set_values[identifier]
+        ):
             raise SettingWriteError(f"Simulated write failure for {identifier}")
         self.values[identifier] = normalized
         self.user_set.add(identifier)
@@ -493,6 +521,10 @@ class IsolatedServiceTestCase(unittest.TestCase):
         self.paths.css_file.parent.mkdir(parents=True, exist_ok=True)
         self.paths.css_file.write_text(text, encoding="utf-8")
 
+    def service_with(self, unavailable=()):
+        backend = FakeBackend(unavailable)
+        return backend, ControlService(self.paths, backend)
+
 
 class ServiceTests(IsolatedServiceTestCase):
     def test_setting_and_css_change_ledger_and_revert(self):
@@ -684,6 +716,314 @@ class ServiceTests(IsolatedServiceTestCase):
             if control_id in {control.id for control in CSS_CONTROLS}:
                 self.assertIsInstance(values[control_id], bool)
 
+    def test_capability_model_reports_missing_keys_and_dynamic_metadata(self):
+        unavailable = "appearance.accent_color"
+        backend = FakeBackend((unavailable,))
+        service = ControlService(self.paths, backend)
+        self.assertFalse(service.is_available(unavailable))
+        self.assertIn("not installed", service.availability_reason(unavailable) or "")
+        self.assertTrue(service.is_available("appearance.rounded_corners"))
+        self.assertIsNone(service.availability_reason("appearance.rounded_corners"))
+        with self.assertRaises(SettingsUnavailableError):
+            service.get_value(unavailable)
+        values = service.capture_values()
+        self.assertNotIn(unavailable, values)
+        self.assertIn("appearance.color_scheme", values)
+        self.assertEqual(
+            service.allowed_choices("appearance.color_scheme"),
+            ("default", "prefer-dark", "prefer-light"),
+        )
+        self.assertEqual(
+            choice_options(
+                "appearance.color_scheme",
+                service.allowed_choices("appearance.color_scheme") or (),
+            )[0],
+            ("default", "System Default"),
+        )
+        backend.specs[target_id("appearance.accent_color")] = default_specs()[
+            target_id("appearance.accent_color")
+        ]
+        backend.specs[target_id("appearance.color_scheme")] = SettingSpec(
+            schema_id=SCHEMA_INTERFACE,
+            key="color-scheme",
+            value_type="s",
+            default="default",
+            choices=("default", "solarized"),
+        )
+        service = ControlService(self.paths, backend)
+        self.assertEqual(
+            choice_options("appearance.color_scheme", ("default", "solarized")),
+            (("default", "System Default"), ("solarized", "Solarized")),
+        )
+        self.assertEqual(service.number_bounds("appearance.text_scale"), (0.5, 3.0))
+        self.assertIsNone(service.allowed_choices("windows.button_layout"))
+
+    def test_preset_skips_unavailable_and_schema_invalid_values(self):
+        backend = FakeBackend(("appearance.accent_color",))
+        service = ControlService(self.paths, backend)
+        result = service.apply_preset("macos")
+        self.assertIn("appearance.accent_color", result.skipped_controls)
+        self.assertNotIn("appearance.accent_color", result.changed_controls)
+        self.assertIn("appearance.color_scheme", result.changed_controls)
+        self.assertEqual(
+            backend.get(SCHEMA_INTERFACE, "color-scheme"), "prefer-dark"
+        )
+        self.assertNotIn(target_id("appearance.accent_color"), service.ledger.load().settings)
+
+        backend, service = self.service_with()
+        original = backend.specs[target_id("windows.double_click")]
+        backend.specs[target_id("windows.double_click")] = SettingSpec(
+            schema_id=original.schema_id,
+            key=original.key,
+            value_type=original.value_type,
+            default=original.default,
+            choices=("minimize",),
+        )
+        service = ControlService(self.paths, backend)
+        result = service.apply_preset("macos")
+        self.assertIn("windows.double_click", result.skipped_controls)
+        self.assertNotIn("windows.double_click", result.changed_controls)
+        self.assertIn("appearance.color_scheme", result.changed_controls)
+
+    def test_reset_all_and_revert_skip_unavailable_records(self):
+        backend = FakeBackend()
+        backend.initialize("appearance.accent_color", "purple")
+        backend.initialize("appearance.color_scheme", "prefer-light")
+        accent_id = target_id("appearance.accent_color")
+        color_id = target_id("appearance.color_scheme")
+        backend.specs.pop(accent_id)
+        service = ControlService(self.paths, backend)
+        result = service.reset_all()
+        self.assertIn("appearance.accent_color", result.skipped_controls)
+        self.assertNotIn("appearance.accent_color", result.changed_controls)
+        self.assertEqual(backend.get(SCHEMA_INTERFACE, "color-scheme"), "prefer-dark")
+        self.assertEqual(backend.get(SCHEMA_INTERFACE, "accent-color"), "purple")
+        self.assertIn(accent_id, backend.user_set)
+
+        css_before = "@import 'colors.css';\n"
+        self.write_user_css(css_before)
+        backend.specs[accent_id] = default_specs()[accent_id]
+        service = ControlService(self.paths, backend)
+        service.set_value("appearance.color_scheme", "default")
+        service.set_value("appearance.accent_color", "red")
+        service.set_value("appearance.rounded_corners", True)
+        ledger_before = service.ledger.load()
+        css_before_failure = self.paths.css_file.read_text(encoding="utf-8")
+        backend.specs.pop(accent_id)
+        with self.assertRaises(SettingsUnavailableError):
+            service.revert_owned()
+        self.assertEqual(backend.get(SCHEMA_INTERFACE, "color-scheme"), "default")
+        self.assertEqual(backend.get(SCHEMA_INTERFACE, "accent-color"), "red")
+        self.assertTrue(service.get_value("appearance.rounded_corners"))
+        self.assertEqual(self.paths.css_file.read_text(encoding="utf-8"), css_before_failure)
+        self.assertEqual(service.ledger.load(), ledger_before)
+        self.assertFalse(service.has_pending_transaction())
+
+    def test_restore_resources_and_reset_control_undo(self):
+        original_css = "@import 'colors.css';\n"
+        self.write_user_css(original_css)
+        first = self.service.set_value("appearance.color_scheme", "default")
+        self.assertEqual(self.backend.get(SCHEMA_INTERFACE, "color-scheme"), "default")
+        self.assertIn(f"gsettings:{target_id('appearance.color_scheme')}", first.before_resources)
+        self.service.restore_resources(first.before_resources)
+        self.assertEqual(
+            self.backend.get(SCHEMA_INTERFACE, "color-scheme"), "prefer-dark"
+        )
+
+        reset = self.service.reset_control("appearance.color_scheme")
+        self.assertEqual(
+            reset.changed_controls, ("appearance.color_scheme",)
+        )
+        self.assertEqual(
+            self.backend.get(SCHEMA_INTERFACE, "color-scheme"), "prefer-dark"
+        )
+
+        self.service.set_value("appearance.rounded_corners", True)
+        self.assertTrue(self.service.get_css_values()["appearance.rounded_corners"])
+        css_reset = self.service.reset_control("appearance.rounded_corners")
+        self.assertIn(PROVIDER_CSS_RESOURCE_ID, css_reset.before_resources)
+        self.assertFalse(self.service.get_css_values()["appearance.rounded_corners"])
+        self.assertEqual(self.paths.css_file.read_text(encoding="utf-8"), original_css)
+        self.service.restore_resources(css_reset.before_resources)
+        self.assertTrue(self.service.get_css_values()["appearance.rounded_corners"])
+
+    def test_providers_capture_apply_verify_and_restore(self):
+        target = CONTROLS["appearance.color_scheme"].target
+        assert target is not None
+        resource_id = resource_id_for_target(target)
+        self.assertEqual(resource_id, f"gsettings:{target.identifier}")
+        self.assertEqual(target_for_resource_id(resource_id), target)
+
+        gsettings = GSettingsProvider(self.backend)
+        pre = gsettings.capture(resource_id)
+        gsettings.apply(
+            ResourceAction(resource_id, "set", {"value": "default"})
+        )
+        gsettings.verify(resource_id, {"value": "default"})
+        gsettings.restore(resource_id, pre)
+        self.assertEqual(self.backend.get(target.schema_id, target.key), "prefer-dark")
+
+        css = CssProvider(self.service.css_engine)
+        pre_css = css.capture(CSS_RESOURCE_ID)
+        action = ResourceAction(
+            CSS_RESOURCE_ID,
+            "update_features",
+            {"features": {"rounded_corners": CSS_SNIPPETS["rounded_corners"]}},
+        )
+        expected = expected_css_snapshot(
+            CssSnapshot.from_dict(pre_css), action
+        )
+        self.assertTrue(
+            css_snapshot_changed(CssSnapshot.from_dict(pre_css), expected)
+        )
+        css.apply(action)
+        css.verify(CSS_RESOURCE_ID, expected.to_dict())
+        css.restore(CSS_RESOURCE_ID, pre_css)
+        css.verify(CSS_RESOURCE_ID, pre_css)
+
+    def test_ledger_v1_loads_as_resources_and_reverts(self):
+        color_id = target_id("appearance.color_scheme")
+        original_css = "body { color: black; }\n"
+        self.backend.initialize("appearance.color_scheme", "default")
+        self.write_user_css("/* current */\n")
+        legacy = {
+            "version": 1,
+            "settings": {
+                color_id: {"value": "prefer-light", "user_set": True}
+            },
+            "css": {"exists": True, "text": original_css},
+        }
+        self.paths.ledger_file.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.ledger_file.write_text(json.dumps(legacy), encoding="utf-8")
+
+        record = self.service.ledger.load()
+        self.assertEqual(
+            set(record.resources),
+            {f"gsettings:{color_id}", CSS_RESOURCE_ID},
+        )
+        self.assertEqual(
+            record.setting_state(parse_target(color_id)),
+            SettingState("prefer-light", True),
+        )
+        self.assertEqual(record.css, CssSnapshot(True, original_css))
+
+        self.service.revert_owned()
+        self.assertEqual(
+            self.backend.get(SCHEMA_INTERFACE, "color-scheme"), "prefer-light"
+        )
+        self.assertEqual(
+            self.paths.css_file.read_text(encoding="utf-8"), original_css
+        )
+        self.assertTrue(self.service.ledger.load().is_empty())
+
+    def test_journal_v1_recovers_and_restores_legacy_ledger(self):
+        color_id = target_id("appearance.color_scheme")
+        self.backend.initialize("appearance.color_scheme", "default")
+        self.write_user_css("/* partial managed file */\n")
+        journal = {
+            "version": 1,
+            "operation": "apply",
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "settings": {
+                color_id: {"value": "prefer-dark", "user_set": False}
+            },
+            "css": {"exists": False, "text": ""},
+            "ledger_changed": True,
+            "old_ledger": {
+                "version": 1,
+                "settings": {
+                    color_id: {"value": "prefer-light", "user_set": True}
+                },
+                "css": None,
+            },
+        }
+        self.paths.journal_file.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.journal_file.write_text(json.dumps(journal), encoding="utf-8")
+
+        self.assertTrue(self.service.has_pending_transaction())
+        self.assertTrue(self.service.recover_interrupted())
+        self.assertFalse(self.service.has_pending_transaction())
+        self.assertEqual(
+            self.backend.get(SCHEMA_INTERFACE, "color-scheme"), "prefer-dark"
+        )
+        self.assertNotIn(color_id, self.backend.user_set)
+        self.assertFalse(self.paths.css_file.exists())
+        ledger = self.service.ledger.load()
+        self.assertEqual(
+            ledger.setting_state(parse_target(color_id)),
+            SettingState("prefer-light", True),
+        )
+
+    def test_resettable_status_checks_available_settings_and_css(self):
+        self.assertFalse(self.service.has_resettable_changes())
+        self.assertFalse(self.service.has_owned_changes())
+        self.backend.initialize("appearance.color_scheme", "default")
+        self.assertTrue(self.service.has_resettable_changes())
+        self.service.set_value("appearance.rounded_corners", True)
+        self.assertTrue(self.service.has_managed_css())
+        self.assertTrue(self.service.has_owned_changes())
+        with self.assertRaises(CssMarkerError):
+            self.write_user_css("# >>> Scent managed settings >>>\n")
+            self.service.has_managed_css()
+
+
+class TypeCoercionTests(unittest.TestCase):
+    def test_supported_numeric_list_and_pair_types(self):
+        backend = GioSettingsBackend()
+        cases = [
+            ("i", 42, None, None),
+            ("u", 7, 0, 10),
+            ("x", -(2**40), None, None),
+            ("t", 2**40, None, None),
+            ("as", ["a", "b"], None, None),
+            ("ai", (1, -2), None, None),
+            ("au", [0, 5], None, None),
+            ("ad", [1, 2.5], None, None),
+            ("a(ss)", [["a", "b"]], None, None),
+        ]
+        for value_type, value, minimum, maximum in cases:
+            with self.subTest(value_type=value_type):
+                spec = SettingSpec(
+                    "test", "value", value_type, None,
+                    minimum=minimum, maximum=maximum,
+                )
+                normalized = coerce_value(spec, value)
+                variant = backend._variant(spec, normalized)
+                unpacked = variant.unpack()
+                if value_type == "a(ss)":
+                    self.assertEqual(unpacked, [("a", "b")])
+                    self.assertEqual(normalized, [("a", "b")])
+                else:
+                    self.assertEqual(unpacked, normalized)
+
+    def test_new_type_validation_errors(self):
+        integer_spec = SettingSpec("test", "value", "u", 0, minimum=0, maximum=10)
+        with self.assertRaises(InvalidSettingError):
+            coerce_value(integer_spec, -1)
+        with self.assertRaises(InvalidSettingError):
+            coerce_value(integer_spec, True)
+        with self.assertRaises(InvalidSettingError):
+            coerce_value(integer_spec, 1.5)
+        for value_type, value in (
+            ("as", ["ok", 3]),
+            ("ai", [1, True]),
+            ("ad", [1.0, float("inf")]),
+            ("a(ss)", [["only-one"]]),
+            ("a(ss)", [["a", 2]]),
+        ):
+            with self.subTest(value_type=value_type, value=value):
+                spec = SettingSpec("test", "value", value_type, None)
+                with self.assertRaises(InvalidSettingError):
+                    coerce_value(spec, value)
+        extended = SettingSpec(
+            "test", "value", "x", 0,
+            minimum=-(2**63), maximum=2**63 - 1,
+        )
+        with self.assertRaises(InvalidSettingError):
+            coerce_value(extended, 2**63)
+        with self.assertRaises(InvalidSettingError):
+            coerce_value(SettingSpec("test", "value", "d", 0.0), float("nan"))
+
 
 class ProfileTests(IsolatedServiceTestCase):
     def setUp(self):
@@ -702,13 +1042,14 @@ class ProfileTests(IsolatedServiceTestCase):
         self.assertEqual(document["format"], PROFILE_FORMAT)
         self.assertEqual(document["version"], PROFILE_VERSION)
         self.assertEqual(
-            set(document["settings"]), {control.id for control in SETTING_CONTROLS}
+            set(document["values"]),
+            {control.id for control in (*SETTING_CONTROLS, *CSS_CONTROLS)},
         )
+        self.assertEqual(document["assets"], [])
+        self.assertTrue(document["values"]["appearance.rounded_corners"])
         self.assertEqual(
-            set(document["css"]), {control.id for control in CSS_CONTROLS}
+            document["values"]["appearance.color_scheme"], "prefer-light"
         )
-        self.assertTrue(document["css"]["appearance.rounded_corners"])
-        self.assertEqual(document["settings"]["appearance.color_scheme"], "prefer-light")
 
         self.service.set_value("appearance.color_scheme", "default")
         self.service.set_value("appearance.rounded_corners", False)
@@ -739,19 +1080,20 @@ class ProfileTests(IsolatedServiceTestCase):
             "version": PROFILE_VERSION,
             "name": "Bad",
             "description": "",
-            "settings": {},
-            "css": {},
+            "values": {},
+            "assets": [],
         }
         bad_documents = [
             {**base, "format": "brisk-profile"},
             {**base, "version": 1},
             {**base, "name": ""},
-            {**base, "settings": {"appearance.unknown": True}},
-            {**base, "settings": {"appearance.rounded_corners": True}},
-            {**base, "css": {"appearance.rounded_corners": "yes"}},
-            {**base, "settings": {"appearance.text_scale": "large"}},
-            {**base, "settings": {"windows.button_layout": 12}},
-            {**base, "settings": []},
+            {**base, "values": {"appearance.unknown": True}},
+            {**base, "values": {"appearance.rounded_corners": "yes"}},
+            {**base, "values": {"appearance.text_scale": "large"}},
+            {**base, "values": {"windows.button_layout": 12}},
+            {**base, "values": []},
+            {**base, "assets": "not-a-list"},
+            {**base, "assets": [123]},
         ]
         for index, document in enumerate(bad_documents):
             path = self.paths.profiles_dir / f"bad-{index}.scent"
@@ -771,11 +1113,12 @@ class ProfileTests(IsolatedServiceTestCase):
                 "version": PROFILE_VERSION,
                 "name": "Bad",
                 "description": "",
-                "settings": {
+                "values": {
                     "appearance.color_scheme": "default",
                     "appearance.accent_color": "not-a-color",
+                    "appearance.rounded_corners": True,
                 },
-                "css": {"appearance.rounded_corners": True},
+                "assets": [],
             },
         )
         with self.assertRaises(ValidationError):
@@ -786,6 +1129,229 @@ class ProfileTests(IsolatedServiceTestCase):
             "@import 'colors.css';\n",
         )
         self.assertTrue(self.service.ledger.load().is_empty())
+
+    def test_profile_with_unavailable_fields_is_skipped_on_load_and_apply(self):
+        self.backend.initialize("appearance.color_scheme", "prefer-light")
+        saved = self.manager.save_profile("Portable")
+        backend = FakeBackend(("appearance.accent_color",))
+        service = ControlService(self.paths, backend)
+        manager = ProfileManager(service, self.paths.profiles_dir)
+        profile = manager.load_profile(saved.path)
+        self.assertEqual(profile.skipped, ("appearance.accent_color",))
+        self.assertNotIn("appearance.accent_color", profile.values)
+        self.assertIn("appearance.rounded_corners", profile.values)
+        self.assertIn("appearance.color_scheme", profile.values)
+        result = manager.apply_profile(profile)
+        self.assertEqual(result.skipped_controls, ("appearance.accent_color",))
+        self.assertIn("appearance.color_scheme", result.changed_controls)
+        self.assertIn("appearance.rounded_corners", result.changed_controls)
+        self.assertEqual(
+            backend.get(SCHEMA_INTERFACE, "color-scheme"), "prefer-light"
+        )
+        self.assertNotIn(target_id("appearance.accent_color"), backend.values)
+
+    def test_profile_overwrite_requires_explicit_confirmation(self):
+        self.backend.initialize("appearance.color_scheme", "prefer-light")
+        first = self.manager.save_profile("Work", overwrite=False)
+        assert first.path is not None
+        mode = stat.S_IMODE(first.path.stat().st_mode)
+        self.assertEqual(mode, 0o600)
+        self.backend.initialize("appearance.color_scheme", "default")
+        with self.assertRaises(ValidationError):
+            self.manager.save_profile("Work", overwrite=False)
+        loaded = self.manager.load_profile(first.path)
+        self.assertEqual(loaded.values["appearance.color_scheme"], "prefer-light")
+        self.manager.save_profile("Work", overwrite=True)
+        loaded = self.manager.load_profile(first.path)
+        self.assertEqual(loaded.values["appearance.color_scheme"], "default")
+
+    def test_profile_export_preserves_unavailable_values_and_private_permissions(self):
+        self.backend.initialize("appearance.color_scheme", "prefer-light")
+        saved = self.manager.save_profile("Portable")
+        assert saved.path is not None
+        backend = FakeBackend(("appearance.accent_color",))
+        service = ControlService(self.paths, backend)
+        manager = ProfileManager(service, self.paths.profiles_dir)
+        profile = manager.load_profile(saved.path)
+        self.assertIn("appearance.accent_color", profile.skipped)
+        export_dir = self.root / "exports"
+        export_dir.mkdir()
+        destination = export_dir / "portable.scent"
+        manager.export_profile(profile, destination)
+        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
+        document = json.loads(destination.read_text(encoding="utf-8"))
+        self.assertEqual(document["values"]["appearance.accent_color"], "blue")
+        self.assertEqual(document["values"]["appearance.color_scheme"], "prefer-light")
+
+        with self.assertRaises(ValidationError):
+            manager.export_profile(profile, destination, overwrite=False)
+        self.backend.initialize("appearance.color_scheme", "default")
+        self.manager.save_profile("Portable", overwrite=True)
+        with self.assertRaises(ValidationError):
+            self.manager.export_profile(profile, destination)
+        self.assertEqual(
+            json.loads(destination.read_text(encoding="utf-8"))["values"][
+                "appearance.color_scheme"
+            ],
+            "prefer-light",
+        )
+        updated = self.manager.load_profile(saved.path)
+        manager.export_profile(updated, destination, overwrite=True)
+        self.assertEqual(
+            json.loads(destination.read_text(encoding="utf-8"))["values"][
+                "appearance.color_scheme"
+            ],
+            "default",
+        )
+        with self.assertRaises(ValidationError):
+            manager.export_profile(updated, export_dir / "wrong.json")
+        symlink = export_dir / "link.scent"
+        symlink.symlink_to(destination)
+        with self.assertRaises(ValidationError):
+            manager.export_profile(updated, symlink, overwrite=True)
+
+    def test_profile_import_collision_and_unavailable_preservation(self):
+        source_dir = self.root / "imports"
+        source_dir.mkdir()
+
+        def document(name: str, color: str) -> dict:
+            return {
+                "format": PROFILE_FORMAT,
+                "version": PROFILE_VERSION,
+                "name": name,
+                "description": "Imported",
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "values": {
+                    "appearance.color_scheme": color,
+                    "appearance.accent_color": "red",
+                    "appearance.rounded_corners": True,
+                },
+                "assets": [],
+            }
+
+        source = source_dir / "first.scent"
+        atomic_write_json(source, document("Imported", "prefer-light"))
+        imported = self.manager.import_profile(source)
+        self.assertIsNotNone(imported.path)
+        assert imported.path is not None
+        self.assertEqual(imported.path.parent, self.paths.profiles_dir)
+        self.assertEqual(stat.S_IMODE(imported.path.stat().st_mode), 0o600)
+        self.assertEqual(imported.values["appearance.color_scheme"], "prefer-light")
+        self.assertEqual(
+            json.loads(imported.path.read_text(encoding="utf-8"))["name"], "Imported"
+        )
+
+        conflicting = source_dir / "second.scent"
+        atomic_write_json(conflicting, document("Imported", "default"))
+        with self.assertRaises(ValidationError):
+            self.manager.import_profile(conflicting, overwrite=False)
+        self.assertEqual(
+            self.manager.load_profile(imported.path).values[
+                "appearance.color_scheme"
+            ],
+            "prefer-light",
+        )
+
+        backend = FakeBackend(("appearance.accent_color",))
+        service = ControlService(self.paths, backend)
+        manager = ProfileManager(service, self.paths.profiles_dir)
+        skipped = manager.import_profile(conflicting, overwrite=True)
+        self.assertEqual(skipped.skipped, ("appearance.accent_color",))
+        self.assertIn("appearance.color_scheme", skipped.values)
+        self.assertNotIn("appearance.accent_color", skipped.values)
+        raw = json.loads(conflicting.read_text(encoding="utf-8"))
+        self.assertEqual(raw["values"]["appearance.accent_color"], "red")
+        raw["name"] = "From Limited"
+        limited_source = source_dir / "limited.scent"
+        atomic_write_json(limited_source, raw)
+        exported = manager.import_profile(limited_source)
+        assert exported.path is not None
+        stored = json.loads(exported.path.read_text(encoding="utf-8"))
+        self.assertEqual(stored["values"]["appearance.accent_color"], "red")
+
+    def test_profile_delete_and_reads_stay_inside_profiles_dir(self):
+        saved = self.manager.save_profile("Disposable")
+        assert saved.path is not None
+        self.manager.delete_profile(saved)
+        self.assertFalse(saved.path.exists())
+
+        source_dir = self.root / "outside"
+        source_dir.mkdir()
+        outside = source_dir / "outside.scent"
+        atomic_write_json(
+            outside,
+            {
+                "format": PROFILE_FORMAT,
+                "version": PROFILE_VERSION,
+                "name": "Outside",
+                "description": "",
+                "values": {},
+                "assets": [],
+            },
+        )
+        with self.assertRaises(ValidationError):
+            self.manager.load_profile(outside)
+        with self.assertRaises(ValidationError):
+            self.manager.delete_profile(outside)
+        self.assertTrue(outside.exists())
+
+        link = self.paths.profiles_dir / "linked.scent"
+        link.symlink_to(outside)
+        with self.assertRaises(ValidationError):
+            self.manager.delete_profile(link)
+        self.assertTrue(outside.exists())
+        self.assertTrue(link.is_symlink())
+        with self.assertRaises(ValidationError):
+            self.manager.import_profile(source_dir / "missing.scent")
+
+    def test_profile_import_rejects_malformed_and_unknown_documents(self):
+        source_dir = self.root / "bad-imports"
+        source_dir.mkdir()
+        malformed = source_dir / "malformed.scent"
+        malformed.write_text("{not json", encoding="utf-8")
+        unknown = source_dir / "unknown.scent"
+        atomic_write_json(
+            unknown,
+            {
+                "format": PROFILE_FORMAT,
+                "version": PROFILE_VERSION,
+                "name": "Unknown",
+                "description": "",
+                "values": {"appearance.not_real": True},
+                "assets": [],
+            },
+        )
+        for source in (malformed, unknown):
+            with self.subTest(source=source):
+                with self.assertRaises(ValidationError):
+                    self.manager.import_profile(source)
+        self.assertEqual(self.manager.list_saved_profiles(), ())
+
+    def test_profile_v2_documents_load_and_are_saved_as_v3(self):
+        path = self.paths.profiles_dir / "legacy.scent"
+        atomic_write_json(
+            path,
+            {
+                "format": PROFILE_FORMAT,
+                "version": 2,
+                "name": "Legacy",
+                "description": "Version two",
+                "settings": {"appearance.color_scheme": "prefer-light"},
+                "css": {"appearance.rounded_corners": True},
+            },
+        )
+        loaded = self.manager.load_profile(path)
+        self.assertEqual(loaded.values["appearance.color_scheme"], "prefer-light")
+        self.assertTrue(loaded.values["appearance.rounded_corners"])
+        self.assertEqual(loaded.assets, ())
+
+        saved = self.manager.save_profile("Migrated", overwrite=True)
+        assert saved.path is not None
+        document = json.loads(saved.path.read_text(encoding="utf-8"))
+        self.assertEqual(document["version"], PROFILE_VERSION)
+        self.assertNotIn("settings", document)
+        self.assertNotIn("css", document)
+        self.assertIn("values", document)
 
 
 class RealSchemaReadOnlyTests(unittest.TestCase):

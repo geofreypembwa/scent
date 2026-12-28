@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="background" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3584e4"/>
+      <stop offset="0.55" stop-color="#1c71d8"/>
+      <stop offset="1" stop-color="#1a5fb4"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="46" y1="42" x2="84" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.96"/>
+      <stop offset="0.55" stop-color="#cfe8ff" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#8fc7ff" stop-opacity="0.82"/>
+    </linearGradient>
+    <linearGradient id="liquid" x1="64" y1="67" x2="64" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f6d32d"/>
+      <stop offset="1" stop-color="#f5a623"/>
+    </linearGradient>
+    <linearGradient id="cap" x1="52" y1="18" x2="76" y2="37" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff2a8"/>
+      <stop offset="1" stop-color="#e5a50a"/>
+    </linearGradient>
+    <clipPath id="bottle">
+      <path d="M42 54 C42 46 47 42 55 42 H73 C81 42 86 46 86 54 V88 C86 101 78 108 64 108 C50 108 42 101 42 88 Z"/>
+    </clipPath>
+  </defs>
+
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#background)"/>
+  <path d="M18 34 C26 18 43 12 61 11" fill="none" stroke="#ffffff" stroke-opacity="0.2" stroke-width="4" stroke-linecap="round"/>
+
+  <ellipse cx="64" cy="108" rx="25" ry="4" fill="#0b2545" fill-opacity="0.28"/>
+
+  <g>
+    <rect x="53" y="17" width="22" height="23" rx="6" fill="url(#cap)"/>
+    <rect x="54" y="22" width="20" height="4" rx="2" fill="#ffffff" fill-opacity="0.35"/>
+    <rect x="57" y="38" width="14" height="13" rx="3" fill="#dce9f5"/>
+    <path d="M42 54 C42 46 47 42 55 42 H73 C81 42 86 46 86 54 V88 C86 101 78 108 64 108 C50 108 42 101 42 88 Z" fill="url(#glass)" stroke="#ffffff" stroke-opacity="0.75" stroke-width="2"/>
+    <g clip-path="url(#bottle)">
+      <path d="M40 76 C49 71 55 81 64 76 C73 71 79 81 88 76 V112 H40 Z" fill="url(#liquid)" fill-opacity="0.9"/>
+      <path d="M40 76 C49 71 55 81 64 76 C73 71 79 81 88 76" fill="none" stroke="#fff7cc" stroke-width="2" stroke-linecap="round"/>
+    </g>
+    <path d="M50 54 V86 C50 93 53 99 59 102" fill="none" stroke="#ffffff" stroke-opacity="0.65" stroke-width="3" stroke-linecap="round"/>
+    <rect x="58" y="53" width="12" height="4" rx="2" fill="#1a5fb4" fill-opacity="0.35"/>
+  </g>
+
+  <g fill="#ffffff" fill-opacity="0.9">
+    <path d="M94 26 L96.6 32.4 L103 35 L96.6 37.6 L94 44 L91.4 37.6 L85 35 L91.4 32.4 Z"/>
+    <circle cx="89" cy="24" r="2.2" fill-opacity="0.65"/>
+    <circle cx="100" cy="48" r="1.6" fill-opacity="0.55"/>
+  </g>
+</svg>

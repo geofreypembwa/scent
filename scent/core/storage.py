@@ -84,7 +84,7 @@ def file_lock(path: Path) -> Iterator[None]:
         raise StorageError(f"Could not open lock file {path}: {exc}") from exc
     with os.fdopen(fd, "a+", encoding="utf-8") as handle:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             raise StorageError(f"Could not lock {path}: {exc}") from exc
         try:

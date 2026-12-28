@@ -12,7 +12,9 @@ from scent.core.errors import StorageError, ValidationError
 from scent.core.gsettings import SettingState, SettingTarget
 from scent.core.storage import atomic_write_json
 
-LEDGER_VERSION = 1
+LEDGER_VERSION = 2
+CSS_RESOURCE_ID = "css:gtk4"
+GSETTINGS_PREFIX = "gsettings:"
 
 
 def parse_target(identifier: str) -> SettingTarget:
@@ -24,64 +26,114 @@ def parse_target(identifier: str) -> SettingTarget:
     return SettingTarget(schema_id=schema_id, key=key)
 
 
+def parse_resource_target(resource_id: str) -> SettingTarget:
+    if not isinstance(resource_id, str) or not resource_id.startswith(GSETTINGS_PREFIX):
+        raise ValidationError(f"Invalid GSettings resource identifier: {resource_id!r}")
+    return parse_target(resource_id[len(GSETTINGS_PREFIX) :])
+
+
 def _empty_data() -> dict[str, Any]:
-    return {"version": LEDGER_VERSION, "settings": {}, "css": None}
+    return {"version": LEDGER_VERSION, "resources": {}}
 
 
-def _validated_ledger_data(data: object) -> dict[str, Any]:
-    if not isinstance(data, dict):
-        raise StorageError("Ownership ledger is not a JSON object")
-    if data.get("version") != LEDGER_VERSION:
-        raise StorageError("Unsupported ownership ledger version")
-    raw_settings = data.get("settings")
-    if not isinstance(raw_settings, dict):
-        raise StorageError("Ownership ledger settings are invalid")
-    for identifier, state_data in raw_settings.items():
-        parse_target(identifier)
+def _validated_snapshot(resource_id: str, snapshot: Any) -> dict[str, Any]:
+    if not isinstance(resource_id, str):
+        raise StorageError("Ownership ledger resource identifier is invalid")
+    if resource_id.startswith(GSETTINGS_PREFIX):
         try:
-            SettingState.from_dict(state_data)
+            parse_resource_target(resource_id)
+            SettingState.from_dict(snapshot)
         except ValidationError as exc:
-            raise StorageError(f"Ownership ledger entry {identifier!r} is invalid") from exc
-    raw_css = data.get("css")
-    if raw_css is not None:
+            raise StorageError(
+                f"Ownership ledger entry {resource_id!r} is invalid"
+            ) from exc
+        return snapshot
+    if resource_id == CSS_RESOURCE_ID:
         try:
-            CssSnapshot.from_dict(raw_css)
+            CssSnapshot.from_dict(snapshot)
         except Exception as exc:
             raise StorageError("Ownership ledger CSS entry is invalid") from exc
-    return data
+        return snapshot
+    raise StorageError(f"Unsupported ownership ledger resource: {resource_id!r}")
+
+
+def _normalize_ledger_data(data: object) -> dict[str, dict[str, Any]]:
+    if not isinstance(data, dict):
+        raise StorageError("Ownership ledger is not a JSON object")
+    version = data.get("version")
+    resources: dict[str, dict[str, Any]] = {}
+    if version == 1:
+        raw_settings = data.get("settings")
+        if not isinstance(raw_settings, dict):
+            raise StorageError("Ownership ledger settings are invalid")
+        for identifier, state_data in raw_settings.items():
+            try:
+                target = parse_target(identifier)
+            except ValidationError as exc:
+                raise StorageError(
+                    f"Ownership ledger entry {identifier!r} is invalid"
+                ) from exc
+            resource_id = f"{GSETTINGS_PREFIX}{target.identifier}"
+            resources[resource_id] = _validated_snapshot(resource_id, state_data)
+        raw_css = data.get("css")
+        if raw_css is not None:
+            resources[CSS_RESOURCE_ID] = _validated_snapshot(
+                CSS_RESOURCE_ID, raw_css
+            )
+        return resources
+    if version != LEDGER_VERSION:
+        raise StorageError("Unsupported ownership ledger version")
+    raw_resources = data.get("resources")
+    if not isinstance(raw_resources, dict):
+        raise StorageError("Ownership ledger resources are invalid")
+    for resource_id, snapshot in raw_resources.items():
+        resources[resource_id] = _validated_snapshot(resource_id, snapshot)
+    return resources
 
 
 @dataclass(frozen=True)
 class LedgerRecord:
-    settings: Mapping[str, SettingState] = field(default_factory=dict)
-    css: Optional[CssSnapshot] = None
+    resources: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+
+    @property
+    def settings(self) -> Mapping[str, SettingState]:
+        settings: dict[str, SettingState] = {}
+        for resource_id, snapshot in self.resources.items():
+            if not resource_id.startswith(GSETTINGS_PREFIX):
+                continue
+            identifier = parse_resource_target(resource_id).identifier
+            settings[identifier] = SettingState.from_dict(dict(snapshot))
+        return settings
+
+    @property
+    def css(self) -> Optional[CssSnapshot]:
+        snapshot = self.resources.get(CSS_RESOURCE_ID)
+        if snapshot is None:
+            return None
+        return CssSnapshot.from_dict(dict(snapshot))
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": LEDGER_VERSION,
-            "settings": {
-                identifier: state.to_dict()
-                for identifier, state in self.settings.items()
+            "resources": {
+                resource_id: dict(snapshot)
+                for resource_id, snapshot in self.resources.items()
             },
-            "css": self.css.to_dict() if self.css is not None else None,
         }
 
     @classmethod
     def from_dict(cls, data: object) -> "LedgerRecord":
-        clean = _validated_ledger_data(data)
-        settings = {
-            identifier: SettingState.from_dict(state_data)
-            for identifier, state_data in clean["settings"].items()
-        }
-        raw_css = clean.get("css")
-        css = CssSnapshot.from_dict(raw_css) if raw_css is not None else None
-        return cls(settings=settings, css=css)
+        resources = _normalize_ledger_data(data)
+        return cls(resources=resources)
 
     def setting_state(self, target: SettingTarget) -> Optional[SettingState]:
-        return self.settings.get(target.identifier)
+        snapshot = self.resources.get(f"{GSETTINGS_PREFIX}{target.identifier}")
+        if snapshot is None:
+            return None
+        return SettingState.from_dict(dict(snapshot))
 
     def is_empty(self) -> bool:
-        return not self.settings and self.css is None
+        return not self.resources
 
 
 class OwnershipLedger:
@@ -113,29 +165,35 @@ class OwnershipLedger:
         except Exception as exc:
             raise StorageError(f"Could not save ownership ledger: {exc}") from exc
 
+    def record_resources(
+        self, resources: Mapping[str, Mapping[str, Any]]
+    ) -> LedgerRecord:
+        current = self.load()
+        merged = dict(current.resources)
+        changed = False
+        for resource_id, snapshot in resources.items():
+            _validated_snapshot(resource_id, snapshot)
+            if resource_id not in merged:
+                merged[resource_id] = dict(snapshot)
+                changed = True
+        if not changed:
+            return current
+        result = LedgerRecord(resources=merged)
+        self.save(result)
+        return result
+
     def record(
         self,
         settings: Mapping[SettingTarget, SettingState],
         css: Optional[CssSnapshot] = None,
     ) -> LedgerRecord:
-        current = self.load()
-        merged_settings = dict(current.settings)
-        changed = False
-        for target, state in settings.items():
-            if target.identifier not in merged_settings:
-                merged_settings[target.identifier] = state
-                changed = True
-
-        css_entry = current.css
-        if css is not None and css_entry is None:
-            css_entry = css
-            changed = True
-
-        if not changed:
-            return current
-        result = LedgerRecord(settings=merged_settings, css=css_entry)
-        self.save(result)
-        return result
+        resources: dict[str, dict[str, Any]] = {
+            f"{GSETTINGS_PREFIX}{target.identifier}": state.to_dict()
+            for target, state in settings.items()
+        }
+        if css is not None:
+            resources[CSS_RESOURCE_ID] = css.to_dict()
+        return self.record_resources(resources)
 
     def restore(self, record: LedgerRecord) -> None:
         if record.is_empty():

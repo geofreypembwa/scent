@@ -8,14 +8,18 @@ from gi.repository import Adw, Gtk
 
 from scent.core.registry import list_presets
 from scent.core.service import ControlService
-from scent.views.common import run_change
+from scent.views.common import (
+    confirm_reset,
+    run_change,
+    skipped_message,
+)
 
 
 class PresetsView(Adw.PreferencesPage):
     def __init__(
         self,
         service: ControlService,
-        window: Adw.PreferencesWindow,
+        window: Adw.ApplicationWindow,
         on_changed: Callable[[], None],
     ):
         super().__init__()
@@ -51,11 +55,15 @@ class PresetsView(Adw.PreferencesPage):
         preset = next((item for item in list_presets() if item.id == preset_id), None)
         if preset is None:
             return
+        if preset_id == "gnome_default":
+            confirm_reset(self.window, self.service, self.on_changed)
+            return
         run_change(
             self.window,
             lambda: self.service.apply_preset(preset_id),
             refresh=self.on_changed,
             success_message=f"Applied '{preset.name}' preset",
+            result_message=lambda result: skipped_message(self.service, result),
             error_prefix=f"Could not apply '{preset.name}'",
         )
 

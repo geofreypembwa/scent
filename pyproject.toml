@@ -1,15 +1,27 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "scent-desktop"
-version = "0.1.0"
+version = "0.0.1"
 description = "A native GNOME desktop customization suite"
 readme = "README.md"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
+keywords = ["gnome", "desktop", "gsettings", "customization", "gtk", "libadwaita"]
 dependencies = [
     "pygobject>=3.46.0",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: X11 Applications :: GTK",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Desktop Environment :: Gnome",
 ]
 
 [project.scripts]
@@ -20,3 +32,6 @@ include = ["scent*"]
 
 [tool.setuptools.data-files]
 "share/applications" = ["data/com.brisk.desktop.scent.desktop"]
+"share/icons/hicolor/scalable/apps" = [
+    "data/icons/hicolor/scalable/apps/com.brisk.desktop.scent.svg",
+]

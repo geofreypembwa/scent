@@ -2,31 +2,104 @@
 
 Scent is a native GNOME desktop customization application built with GTK 4,
 Libadwaita, and Python. It changes supported GSettings keys and a bounded block
-in your GTK 4 stylesheet without installing JavaScript extensions.
+in your GTK 4 stylesheet without installing JavaScript extensions, running as
+root, or using the network.
 
 ## Features
 
-- One-click presets for common desktop layouts, plus a Stock GNOME reset.
-- Window button placement and visibility while keeping special layout tokens
-  such as `icon`, `appmenu`, and `menu`.
-- Window focus, titlebar double-click, edge tiling, and touchpad controls.
-- Top bar clock, battery percentage, and compact header styling.
-- Color scheme, accent color, animations, text scaling, rounded corners, and
-  window outlines.
-- Versioned `.scent` profiles for saving and restoring supported settings.
-- Transaction rollback, first-touch ownership records, and startup recovery for
-  interrupted changes.
+- Native GTK 4 and Libadwaita settings window with Presets, generated
+  capability pages for Windows, Top Bar, Appearance, System, Input, Background,
+  Notifications, and Shortcuts, plus Profiles.
+- 71 registered controls: 68 native GSettings controls and 3 bounded GTK 4
+  stylesheet controls. Controls are rendered from shared registry metadata so
+  labels, groups, descriptions, choices, and pages stay consistent.
+- Global header search across every capability page. Search results navigate
+  directly to the matching settings page and filter it to the match.
+- Live **Review Changes** dialog showing current values versus GNOME defaults.
+- In-session Undo for applied settings, preset and profile restores, resets, and
+  managed CSS changes using pre-transaction resource snapshots.
+- Per-control reset with confirmation, plus confirmed **Revert Scent Changes**
+  and **Reset to GNOME Defaults** recovery actions.
+- One-click presets for common desktop layouts. The Stock GNOME preset uses the
+  same confirmed reset flow as Reset to GNOME Defaults.
+- Window button placement and visibility while preserving special layout tokens
+  such as `icon`, `appmenu`, and `menu`; titlebar, focus, workspace, overview,
+  double-click, edge-tiling, and resize controls.
+- Top bar clock format, date/weekday, seconds, calendar, battery, system
+  indicators, and compact header styling.
+- Color scheme, accent color, fonts and typography, antialiasing, hinting,
+  cursor size/theme/blink, animations, text scaling, and managed rounded
+  corners, window outlines, and compact header padding.
+- Native input, mouse, touchpad, pointer, keyboard repeat, and window-manager
+  shortcut controls, including schema-provided dynamic choice lists and bounds.
+- Desktop background placement, colors, shading, lock screen, and notification
+  controls.
+- Versioned `.scent` profiles (format version 3) for saving, restoring, importing,
+  and exporting supported settings and managed CSS. Version 2 profile documents
+  still load and are saved in version 3 format.
+- Transaction rollback, multi-resource journal recovery, first-touch ownership
+  records, and startup recovery for interrupted changes.
+- Capability detection: missing GSettings schemas, keys, choices, and unavailable
+  controls are disabled with a reason and skipped instead of crashing.
 
-## Safety and reversal
+## Safety and Reversal
 
-Scent preserves all content outside its managed block in
-`~/.config/gtk-4.0/gtk.css` and writes a one-time backup of the original
-stylesheet before its first modification. A transaction that fails partway
-through restores the settings and stylesheet captured before it started.
+- Scent preserves all content outside its managed block in
+  `~/.config/gtk-4.0/gtk.css` and writes a one-time backup of the original
+  stylesheet before its first modification.
+- A transaction that fails partway through restores the settings and stylesheet
+  captured before it started. A journal left by a crash or failed rollback is
+  recovered on the next launch.
+- The ownership ledger in `~/.local/state/scent/ownership.json` records the
+  first pre-Scent value of every settings key Scent touches.
+- **Revert Scent Changes** restores only values recorded in that ledger and
+  removes Scent-managed CSS. Changes made outside Scent are not touched.
+- **Reset to GNOME Defaults** resets all available supported settings, removes
+  Scent-managed CSS, and keeps other stylesheet content. It does not use
+  `dconf reset -f` or reset unrelated desktop settings.
+- Profiles are stored as private (`0600`) files in
+  `~/.local/share/scent/profiles/`. Import validates `.scent` JSON before
+  writing a new private copy; exported copies preserve the complete raw profile.
+  Overwrite and delete actions require confirmation. Profile version 3 records
+  control values in `values` and reserves `assets` for non-downloaded asset
+  references; version 2 `settings` documents remain readable.
+- Profiles preserve values for controls unavailable on the current machine, but
+  restore, presets, and reset only apply controls that are available and valid
+  for the installed schema.
+- Scent never installs extensions, edits extension files, changes permissions,
+  or asks for root access.
+
+## Compatibility
+
+- Target range: GNOME 48 through GNOME 51 with Python 3.10+, PyGObject 3.46+,
+  GTK 4.10+, and Libadwaita 1.5+.
+- Validated against GNOME Shell 51.2 on Fedora 45 and against a simulated
+  reduced capability set (missing accent-color schema key, missing pointer-speed
+  key, and a titlebar double-click choice list without `menu`). Every registered
+  GSettings schema and key is introspected during tests on a real schema source.
+- Missing settings are shown as unavailable rather than treated as fatal. Choice
+  lists and numeric limits come from the installed GSettings schema, so new
+  schema choices appear automatically.
+- Managed CSS targets GTK 4 applications. It does not style GTK 3 applications
+  or GNOME Shell itself, and application restart may be required for changes to
+  appear. Theme overrides can affect the visible result of a CSS tweak.
+
+### System Packages
+
+Install the GTK, Libadwaita, and PyGObject runtime libraries with your system
+package manager before installing Scent. For example:
+
+```bash
+# Fedora
+sudo dnf install python3-gobject gtk4 libadwaita
+
+# Ubuntu 24.04
+sudo apt install python3-gobject gir1.2-gtk-4.0 gir1.2-adw-1
+```
 
 ## Running Scent
 
-From the project root:
+From the project root without installing:
 
 ```bash
 python3 main.py
@@ -38,14 +111,99 @@ Or as a module:
 python3 -m scent
 ```
 
-After installing the package, launch the `scent` command or the desktop entry.
+After installing the wheel, launch the `scent` command or the installed
+`com.brisk.desktop.scent.desktop` entry.
 
-## Running Tests
+## Building and Installing
 
-The test suite uses an isolated fake settings backend and temporary XDG paths.
+The project uses setuptools through `uv build`:
 
 ```bash
+uv build
+```
+
+This writes a wheel and source distribution to `dist/`. The wheel includes the
+`scent` console script, the desktop entry, and the scalable application icon.
+A local installation into an isolated environment that can see the system
+GTK/PyGObject libraries looks like:
+
+```bash
+python3 -m venv --system-site-packages .venv
+uv pip install --python .venv/bin/python dist/scent_desktop-0.0.1-py3-none-any.whl
+.venv/bin/scent
+```
+
+The desktop entry uses `Exec=scent` and `Icon=com.brisk.desktop.scent`. Make
+sure the environment's `bin` directory is on your `PATH` and its `share`
+directory is in `XDG_DATA_DIRS` if you want desktop-shell integration from a
+custom prefix. Distribution package builds should install the wheel's data
+files under the standard `/usr` or `/usr/local` prefix.
+
+## Data Locations
+
+| Purpose | Default location |
+| --- | --- |
+| Profiles | `~/.local/share/scent/profiles/` |
+| Ownership ledger | `~/.local/state/scent/ownership.json` |
+| Transaction journal | `~/.local/state/scent/transaction.json` |
+| CSS backup | `~/.local/state/scent/backups/gtk4.css` |
+| Managed CSS | `~/.config/gtk-4.0/gtk.css` |
+
+The XDG environment variables `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and
+`XDG_STATE_HOME` are respected. `SCENT_GTK4_CSS_PATH` and
+`SCENT_PROFILES_DIR` can override the stylesheet and profiles paths for testing.
+
+## Uninstalling
+
+1. Run **Revert Scent Changes** or **Reset to GNOME Defaults** in the Profiles
+   page before removing Scent.
+2. Remove the installed environment or package.
+3. Remove Scent's data directories if they are no longer needed:
+   `~/.local/share/scent` and `~/.local/state/scent`.
+4. Do not delete `~/.config/gtk-4.0/gtk.css` wholesale; it is your stylesheet
+   and may contain content created outside Scent.
+
+## Testing and Verification
+
+Core tests use an isolated fake settings backend and temporary XDG paths. They
+do not change desktop settings or your GTK stylesheet:
+
+```bash
+python3 -m compileall -q scent tests
 python3 -m unittest discover -s tests -t . -v
 ```
 
-The tests do not change desktop settings or your GTK stylesheet.
+GUI smoke tests are display-gated and use isolated temporary paths. The
+simulated reduced-capability test uses the fake backend; the real-backend test
+only reads settings and does not write to your desktop configuration:
+
+```bash
+python3 tests/gui_smoke.py
+python3 tests/gui_smoke.py --real-backend
+```
+
+`tests/verify.sh` runs the release checks, including desktop-file validation,
+Python compilation, unit tests, both GUI smoke modes when a display is
+available, and package build checks when `uv` is available. Some commands
+require GTK, Libadwaita, PyGObject, and `glib-compile-schemas` to be installed.
+
+## License
+
+Scent is free software licensed under the GNU General Public License,
+version 3 only (`GPL-3.0-only`). See `LICENSE` for the full terms.
+
+## Limitations
+
+- Scent supports only the capabilities and presets registered in
+  `scent/core/registry.py` and grouped by `scent/core/capabilities.py`; it is
+  not an arbitrary CSS editor or a general extension manager.
+- It does not install, copy, or uninstall third-party GNOME Shell extensions,
+  themes, icon packs, fonts, or sound packs in this release.
+- It does not include remote update feeds, a network catalog, or public signing
+  keys, and it makes no outbound requests by default.
+- It does not use `org.gnome.Shell.Eval`, root access, GDM/login-screen
+  customization, or compositor/shell-chrome features.
+- It cannot change settings whose GSettings schemas are absent from the running
+  system; those controls remain visible but disabled with an explanatory reason.
+- Multi-user configuration deployment, remote sync, and telemetry are out of
+  scope for this release.

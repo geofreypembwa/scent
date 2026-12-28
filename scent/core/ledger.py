@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from scent.core.css_engine import CssSnapshot
-from scent.core.errors import StorageError, ValidationError
+from scent.core.errors import AssetError, StorageError, ValidationError
+from scent.core.files import FILE_PREFIX, FileSnapshot
 from scent.core.gsettings import SettingState, SettingTarget
 from scent.core.storage import atomic_write_json
 
@@ -54,6 +55,13 @@ def _validated_snapshot(resource_id: str, snapshot: Any) -> dict[str, Any]:
         except Exception as exc:
             raise StorageError("Ownership ledger CSS entry is invalid") from exc
         return snapshot
+    if resource_id.startswith(FILE_PREFIX):
+        try:
+            return FileSnapshot.from_dict(snapshot).to_dict()
+        except AssetError as exc:
+            raise StorageError(
+                f"Ownership ledger file entry {resource_id!r} is invalid"
+            ) from exc
     raise StorageError(f"Unsupported ownership ledger resource: {resource_id!r}")
 
 

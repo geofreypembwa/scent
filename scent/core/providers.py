@@ -19,6 +19,7 @@ from scent.core.ledger import parse_target
 
 CSS_RESOURCE_ID = "css:gtk4"
 GSETTINGS_PREFIX = "gsettings:"
+FILE_PREFIX = "file:"
 
 
 def resource_id_for_target(target: SettingTarget) -> str:
@@ -36,6 +37,8 @@ def provider_name_for(resource_id: str) -> str:
         return "gsettings"
     if resource_id == CSS_RESOURCE_ID:
         return "css"
+    if resource_id.startswith(FILE_PREFIX):
+        return "file"
     raise ValidationError(f"Unknown resource identifier: {resource_id!r}")
 
 

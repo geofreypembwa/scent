@@ -2,24 +2,37 @@
 
 Scent is a native GNOME desktop customization application built with GTK 4,
 Libadwaita, and Python. It changes supported GSettings keys and a bounded block
-in your GTK 4 stylesheet without installing JavaScript extensions, running as
-root, or using the network.
+in your GTK 4 stylesheet without installing JavaScript extensions or running as
+root. Downloads are optional and start only when you pick an item.
 
 ## Features
 
-- Native GTK 4 and Libadwaita settings window with Presets, generated
-  capability pages for Windows, Top Bar, Appearance, System, Input, Background,
-  Notifications, and Shortcuts, plus Profiles.
-- 71 registered controls: 68 native GSettings controls and 3 bounded GTK 4
+- Native GTK 4 and Libadwaita settings window with Presets, Customize,
+  generated capability pages for Windows, Top Bar, Appearance, System, Input,
+  Background, Notifications, and Shortcuts, plus Profiles, Recovery, and
+  Updates.
+- 75 registered controls: 71 native GSettings controls and 4 bounded GTK 4
   stylesheet controls. Controls are rendered from shared registry metadata so
   labels, groups, descriptions, choices, and pages stay consistent.
+- **Customize** page for all macKali-style content in one place: traffic-light
+  window controls, pinned wallpapers, GTK themes, the Inter font, and the
+  macKali sound theme. Each item
+  has one switch and one shared state, so an item is not repeated on other
+  pages. Turning a switch off reverts only that item. Scent works fully with all
+  switches off. Downloads start only when you turn a switch on. Every file uses
+  a fixed HTTPS URL and is checked against its SHA-256 hash before install.
+- **Pause and Resume** in the header bar. Pausing temporarily restores the
+  pre-Scent settings, stylesheet, and asset state while Scent is paused, then
+  reapplies them on resume. The ownership ledger is kept.
+- Manual **Check for Updates** on the Updates page with an optional desktop
+  notification. Scent never checks for updates at startup.
 - Global header search across every capability page. Search results navigate
   directly to the matching settings page and filter it to the match.
 - Live **Review Changes** dialog showing current values versus GNOME defaults.
 - In-session Undo for applied settings, preset and profile restores, resets, and
   managed CSS changes using pre-transaction resource snapshots.
 - Per-control reset with confirmation, plus confirmed **Revert Scent Changes**
-  and **Reset to GNOME Defaults** recovery actions.
+  and **Reset to GNOME Defaults** actions on the Recovery page.
 - One-click presets for common desktop layouts. The Stock GNOME preset uses the
   same confirmed reset flow as Reset to GNOME Defaults.
 - Window button placement and visibility while preserving special layout tokens
@@ -34,9 +47,10 @@ root, or using the network.
   shortcut controls, including schema-provided dynamic choice lists and bounds.
 - Desktop background placement, colors, shading, lock screen, and notification
   controls.
-- Versioned `.scent` profiles (format version 3) for saving, restoring, importing,
-  and exporting supported settings and managed CSS. Version 2 profile documents
-  still load and are saved in version 3 format.
+- Versioned `.scent` profiles (format version 4) for saving, restoring, importing,
+  and exporting supported settings, managed CSS, installed assets, and enabled
+  extensions. Version 2 and 3 profile documents still load and are saved in
+  version 4 format.
 - Transaction rollback, multi-resource journal recovery, first-touch ownership
   records, and startup recovery for interrupted changes.
 - Capability detection: missing GSettings schemas, keys, choices, and unavailable
@@ -60,14 +74,27 @@ root, or using the network.
 - Profiles are stored as private (`0600`) files in
   `~/.local/share/scent/profiles/`. Import validates `.scent` JSON before
   writing a new private copy; exported copies preserve the complete raw profile.
-  Overwrite and delete actions require confirmation. Profile version 3 records
-  control values in `values` and reserves `assets` for non-downloaded asset
-  references; version 2 `settings` documents remain readable.
+  Overwrite and delete actions require confirmation. Profile version 4 records
+  control values in `values`, installed asset references in `assets`, and
+  enabled extension identifiers in `extensions`; version 2 and 3 documents
+  remain readable.
 - Profiles preserve values for controls unavailable on the current machine, but
   restore, presets, and reset only apply controls that are available and valid
   for the installed schema.
-- Scent never installs extensions, edits extension files, changes permissions,
-  or asks for root access.
+- Asset downloads use HTTPS only, have size limits, and are checked against a
+  pinned SHA-256 hash. A failed download or hash mismatch changes nothing.
+  Archives are extracted with checks that reject traversal paths, links,
+  special files, duplicates, and oversized content.
+- Asset downloads are stored under Scent's asset folder, `~/.local/share/themes`,
+  `~/.local/share/icons`, and `~/.local/share/fonts` for the matching categories.
+  Each install is a Scent-managed file resource that can be removed, undone, or
+  reverted from first-touch backups. The macKali sound theme is a multi-file
+  asset: Scent downloads each of its pinned files, checks each SHA-256 hash,
+  and installs the theme to `~/.local/share/sounds`.
+- Pausing Scent restores pre-Scent state without clearing the ownership ledger.
+  Changes are blocked while paused; Resume reapplies the saved state.
+- Scent never installs GNOME Shell extensions, edits extension files, changes
+  permissions, or asks for root access.
 
 ## Compatibility
 
@@ -155,7 +182,7 @@ The XDG environment variables `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and
 
 ## Uninstalling
 
-1. Run **Revert Scent Changes** or **Reset to GNOME Defaults** in the Profiles
+1. Run **Revert Scent Changes** or **Reset to GNOME Defaults** on the Recovery
    page before removing Scent.
 2. Remove the installed environment or package.
 3. Remove Scent's data directories if they are no longer needed:
@@ -197,8 +224,9 @@ version 3 only (`GPL-3.0-only`). See `LICENSE` for the full terms.
 - Scent supports only the capabilities and presets registered in
   `scent/core/registry.py` and grouped by `scent/core/capabilities.py`; it is
   not an arbitrary CSS editor or a general extension manager.
-- It does not install, copy, or uninstall third-party GNOME Shell extensions,
-  themes, icon packs, fonts, or sound packs in this release.
+- It does not install GNOME Shell extensions. Downloaded assets are limited to
+  the pinned catalog in `scent/core/catalog.py`: macKali wallpapers, WhiteSur GTK
+  themes, the Inter font, and the macKali sound theme.
 - It does not include remote update feeds, a network catalog, or public signing
   keys, and it makes no outbound requests by default.
 - It does not use `org.gnome.Shell.Eval`, root access, GDM/login-screen

@@ -98,6 +98,7 @@ def run_fake_backend_smoke(root: Path) -> None:
         pages.get_item(index).get_name() for index in range(pages.get_n_items())
     ] == [
         "presets",
+        "customize",
         "windows",
         "topbar",
         "appearance",
@@ -107,6 +108,8 @@ def run_fake_backend_smoke(root: Path) -> None:
         "notifications",
         "shortcuts",
         "profiles",
+        "recovery",
+        "updates",
         "search",
     ]
     assert window.sidebar.get_stack() is window.stack
@@ -119,6 +122,7 @@ def run_fake_backend_smoke(root: Path) -> None:
     pump()
 
     appearance = window.appearance_view
+    assert "appearance.traffic_lights" not in appearance._rows
     accent_row = appearance._rows["appearance.accent_color"][1]
     assert not accent_row.get_sensitive()
     assert accent_row.get_tooltip_text()
@@ -175,6 +179,34 @@ def run_fake_backend_smoke(root: Path) -> None:
     assert not minimize_row.get_active()
     assert not window.undo_button.get_sensitive()
 
+    customize = window.customize_view
+    traffic_lights_switch = customize._rows["traffic-lights"]
+    traffic_lights_switch.set_active(True)
+    pump()
+    assert window.service.get_css_values()["appearance.traffic_lights"]
+    traffic_lights_switch.set_active(False)
+    pump()
+    assert not window.service.get_css_values()["appearance.traffic_lights"]
+    assert "wallpaper-macos-dark" in customize._rows
+    assert "theme-whitesur-dark" in customize._rows
+    assert "font-inter" in customize._rows
+    assert "sound-mackali" in customize._rows
+    assert window.updates_view.update_row is not None
+
+    pause = window.service.set_value("appearance.animations", False)
+    window._on_pause_clicked()
+    pump()
+    assert window.service.is_paused()
+    assert window.pause_banner.get_revealed()
+    assert window.service.get_value("appearance.animations")
+    window._on_pause_clicked()
+    pump()
+    assert not window.service.is_paused()
+    assert not window.service.get_value("appearance.animations")
+    window.service.revert_owned()
+    window.refresh_views()
+    pump()
+
     css_switch = appearance._rows["appearance.rounded_corners"][3]
     css_switch.set_active(True)
     pump()
@@ -209,8 +241,9 @@ def run_fake_backend_smoke(root: Path) -> None:
     assert window.undo_button.get_sensitive()
 
     profiles = window.profiles_view
-    assert profiles.revert_button is not None
-    assert profiles.reset_button is not None
+    recovery = window.recovery_view
+    assert recovery.revert_button is not None
+    assert recovery.reset_button is not None
 
     confirmed: list[bool] = []
     dialog = confirm_action(
@@ -232,8 +265,8 @@ def run_fake_backend_smoke(root: Path) -> None:
     pump()
     animations_switch = appearance._rows["appearance.animations"][3]
     assert not animations_switch.get_active()
-    assert profiles.revert_button.get_sensitive()
-    assert profiles.reset_button.get_sensitive()
+    assert recovery.revert_button.get_sensitive()
+    assert recovery.reset_button.get_sensitive()
 
     profiles._save_profile("Smoke Profile", "UI smoke", overwrite=False)
     pump()
@@ -301,7 +334,7 @@ def run_real_backend_smoke(root: Path) -> None:
     window.present()
     pump(0.15)
     assert window.sidebar.get_stack() is window.stack
-    assert window.stack.get_pages().get_n_items() == 11
+    assert window.stack.get_pages().get_n_items() == 14
     available = sum(
         1
         for control_id in (
@@ -322,13 +355,14 @@ def run_real_backend_smoke(root: Path) -> None:
             "system.pointer_speed",
             "system.dynamic_workspaces",
             "system.hot_corner",
+            "system.sound_theme",
         )
         if window.service.is_available(control_id)
     )
     assert available > 0
     window.close()
     pump()
-    print(f"GUI smoke OK (real Gio settings backend; {available}/17 settings available)")
+    print(f"GUI smoke OK (real Gio settings backend; {available}/18 settings available)")
 
 
 def main() -> int:

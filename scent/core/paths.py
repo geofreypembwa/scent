@@ -38,6 +38,17 @@ class AppPaths:
     ledger_file: Path
     journal_file: Path
     lock_file: Path
+    assets_dir: Path
+    file_backups_dir: Path
+    themes_dir: Path
+    icons_dir: Path
+    fonts_dir: Path
+    sounds_dir: Path
+    downloads_dir: Path
+    asset_locations_file: Path
+    extensions_file: Path
+    pause_file: Path
+    updates_file: Path
 
     @classmethod
     def from_environment(cls) -> "AppPaths":
@@ -71,4 +82,15 @@ class AppPaths:
             ledger_file=state_dir / "ownership.json",
             journal_file=state_dir / "transaction.json",
             lock_file=state_dir / "scent.lock",
+            assets_dir=data_dir / "assets",
+            file_backups_dir=state_dir / "file-backups",
+            themes_dir=data_root / "themes",
+            icons_dir=data_root / "icons",
+            fonts_dir=data_root / "fonts",
+            sounds_dir=data_root / "sounds",
+            downloads_dir=state_dir / "downloads",
+            asset_locations_file=state_dir / "asset-locations.json",
+            extensions_file=state_dir / "extensions.json",
+            pause_file=state_dir / "paused.json",
+            updates_file=state_dir / "updates.json",
         )

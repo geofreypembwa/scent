@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import stat
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from collections import defaultdict
 from pathlib import Path
 from unittest import mock
@@ -22,17 +26,31 @@ from scent.core.css_engine import (
     render_managed_css,
     update_managed_features,
 )
+from scent.core.assets import AssetManager
+from scent.core.catalog import AssetEntry, AssetFile, get_asset as real_get_asset
+from scent.core.download import download_file
 from scent.core.errors import (
+    AssetError,
     CssError,
     CssMarkerError,
     InvalidSettingError,
     LayoutError,
     RecoveryError,
+    ScentPausedError,
     SettingWriteError,
     SettingsUnavailableError,
     TransactionError,
     UnknownControlError,
     ValidationError,
+)
+from scent.core.extensions import Extension, ExtensionManager
+from scent.core.files import (
+    FileSnapshot,
+    file_resource_id,
+    safe_extract_tar_xz,
+    safe_extract_zip,
+    sha256_file,
+    verify_sha256,
 )
 from scent.core.gsettings import (
     GioSettingsBackend,
@@ -76,6 +94,7 @@ from scent.core.registry import (
 )
 from scent.core.service import ControlService
 from scent.core.storage import atomic_write_json
+from scent.core.updates import UpdateChecker, is_newer, parse_version
 
 
 def target_id(control_id: str) -> str:
@@ -1425,6 +1444,643 @@ class RealSchemaReadOnlyTests(unittest.TestCase):
             for control_id in preset.settings:
                 self.assertIn(control_id, CONTROLS)
                 self.assertIsNotNone(CONTROLS[control_id].target)
+
+
+class FileAssetTests(IsolatedServiceTestCase):
+    def make_source(self, files: dict[str, tuple[bytes, int]]) -> Path:
+        source = self.root / "source"
+        if source.exists():
+            import shutil
+
+            shutil.rmtree(source)
+        source.mkdir(parents=True)
+        for relative, (data, mode) in files.items():
+            target = source / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            os.chmod(target, mode)
+        return source
+
+    def test_install_remove_and_revert_first_touch_asset(self):
+        existing = self.paths.assets_dir / "demo-theme"
+        existing.mkdir(parents=True)
+        (existing / "old.txt").write_bytes(b"original")
+
+        source = self.make_source(
+            {
+                "gtk-4.0/gtk.css": (b"window { color: red; }\n", 0o644),
+                "bin/tool": (b"#!/bin/sh\n", 0o755),
+            }
+        )
+        result = self.service.install_asset("demo-theme", source)
+        self.assertTrue(result.changed)
+        asset = self.paths.assets_dir / "demo-theme"
+        self.assertEqual((asset / "gtk-4.0" / "gtk.css").read_bytes(), b"window { color: red; }\n")
+        self.assertEqual(stat.S_IMODE((asset / "bin" / "tool").stat().st_mode), 0o755)
+        self.assertFalse((asset / "old.txt").exists())
+        self.assertEqual(
+            stat.S_IMODE((asset / "gtk-4.0" / "gtk.css").stat().st_mode), 0o644
+        )
+        ledger = self.service.ledger.load()
+        self.assertIn("file:demo-theme", ledger.resources)
+
+        self.service.remove_asset("demo-theme")
+        self.assertFalse(asset.exists())
+        self.service.revert_owned()
+        self.assertEqual((asset / "old.txt").read_bytes(), b"original")
+        self.assertFalse((asset / "gtk-4.0").exists())
+        self.assertTrue(self.service.ledger.load().is_empty())
+
+    def test_install_creates_and_revert_removes_new_asset(self):
+        source = self.make_source({"theme/index.theme": (b"[Desktop Entry]\n", 0o644)})
+        self.service.install_asset("new-theme", source)
+        asset = self.paths.assets_dir / "new-theme"
+        self.assertTrue((asset / "theme" / "index.theme").is_file())
+        self.service.revert_owned()
+        self.assertFalse(asset.exists())
+
+    def test_failed_install_restores_previous_asset_and_clears_journal(self):
+        existing = self.paths.assets_dir / "demo"
+        existing.mkdir(parents=True)
+        (existing / "keep.txt").write_bytes(b"keep")
+        source = self.make_source({"new.txt": (b"new", 0o644)})
+        os.symlink("/etc/passwd", source / "link")
+        with self.assertRaises(AssetError):
+            self.service.install_asset("demo", source)
+        self.assertEqual((existing / "keep.txt").read_bytes(), b"keep")
+        self.assertFalse((existing / "new.txt").exists())
+        self.assertFalse(self.paths.journal_file.exists())
+        self.assertTrue(self.service.ledger.load().is_empty())
+
+    def test_interrupted_install_is_recovered_from_journal(self):
+        asset = self.paths.assets_dir / "demo"
+        asset.mkdir(parents=True)
+        (asset / "stale.txt").write_bytes(b"stale")
+        atomic_write_json(
+            self.paths.journal_file,
+            {
+                "version": 2,
+                "operation": "install-asset",
+                "resources": {
+                    "file:demo": {"exists": False, "entries": []},
+                },
+                "ledger_changed": True,
+                "old_ledger": {"version": 2, "resources": {}},
+            },
+        )
+        self.assertTrue(self.service.recover_interrupted())
+        self.assertFalse(asset.exists())
+        self.assertFalse(self.paths.journal_file.exists())
+
+    def test_invalid_asset_id_and_ledger_entry_are_rejected(self):
+        with self.assertRaises(AssetError):
+            self.service.install_asset("../escape", self.root)
+        with self.assertRaises(AssetError):
+            file_resource_id("Bad Id")
+        from scent.core.errors import StorageError
+
+        with self.assertRaises(StorageError):
+            LedgerRecord.from_dict(
+                {
+                    "version": 2,
+                    "resources": {
+                        "file:demo": {
+                            "exists": True,
+                            "entries": [
+                                {
+                                    "path": "../escape",
+                                    "kind": "file",
+                                    "mode": 0o644,
+                                    "sha256": "0" * 64,
+                                }
+                            ],
+                        }
+                    },
+                }
+            )
+
+    def make_zip(self, entries: dict[str, bytes]) -> Path:
+        archive = self.root / "asset.zip"
+        if archive.exists():
+            archive.unlink()
+        with zipfile.ZipFile(archive, "w") as handle:
+            for name, data in entries.items():
+                handle.writestr(name, data)
+        return archive
+
+    def test_safe_extract_verifies_hash_and_extracts_files(self):
+        archive = self.make_zip(
+            {
+                "theme/index.theme": b"theme",
+                "theme/sub/file.css": b"css",
+            }
+        )
+        digest = sha256_file(archive)
+        self.assertEqual(verify_sha256(archive, digest), digest)
+        dest = self.root / "extracted"
+        safe_extract_zip(archive, dest, expected_sha256=digest)
+        self.assertEqual((dest / "theme" / "index.theme").read_bytes(), b"theme")
+        self.assertEqual((dest / "theme" / "sub" / "file.css").read_bytes(), b"css")
+        with self.assertRaises(AssetError):
+            verify_sha256(archive, "0" * 64)
+
+    def test_safe_extract_rejects_bad_hashes_paths_and_links(self):
+        archive = self.make_zip({"ok.txt": b"ok"})
+        dest = self.root / "out"
+        with self.assertRaises(AssetError):
+            safe_extract_zip(archive, dest, expected_sha256="1" * 64)
+        self.assertFalse(dest.exists())
+
+        traversal = self.make_zip({"../evil.txt": b"evil"})
+        with self.assertRaises(AssetError):
+            safe_extract_zip(traversal, dest)
+        absolute = self.make_zip({"/tmp/evil.txt": b"evil"})
+        with self.assertRaises(AssetError):
+            safe_extract_zip(absolute, dest)
+
+        linked = self.root / "linked.zip"
+        with zipfile.ZipFile(linked, "w") as handle:
+            info = zipfile.ZipInfo("link")
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            handle.writestr(info, "/etc/passwd")
+        with self.assertRaises(AssetError):
+            safe_extract_zip(linked, dest)
+
+        large = self.make_zip({"big.bin": b"0123456789"})
+        with self.assertRaises(AssetError):
+            safe_extract_zip(large, dest, max_bytes=5)
+        self.assertFalse(dest.exists())
+
+    def test_file_snapshot_round_trip_rejects_missing_content(self):
+        snapshot = FileSnapshot.from_dict(
+            {
+                "exists": True,
+                "entries": [
+                    {"path": "dir", "kind": "dir", "mode": 0o755},
+                    {
+                        "path": "dir/file",
+                        "kind": "file",
+                        "mode": 0o644,
+                        "sha256": "a" * 64,
+                    },
+                ],
+            }
+        )
+        self.assertEqual(FileSnapshot.from_dict(snapshot.to_dict()), snapshot)
+        with self.assertRaises(AssetError):
+            FileSnapshot.from_dict(
+                {
+                    "exists": True,
+                    "entries": [
+                        {"path": "bad", "kind": "link", "mode": 0o777}
+                    ],
+                }
+            )
+        with self.assertRaises(AssetError):
+            FileSnapshot.from_dict({"exists": False, "entries": [{"path": "x", "kind": "dir", "mode": 0o755}]})
+
+
+
+class _FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+def _fake_opener(data: bytes):
+    def opener(_request, timeout=15):
+        return _FakeResponse(data)
+
+    return opener
+
+
+def _write_tar_xz(path: Path, entries: dict[str, bytes]) -> None:
+    with tarfile.open(path, "w:xz") as archive:
+        for name, data in entries.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o644
+            archive.addfile(info, io.BytesIO(data))
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _test_entry(data: bytes = b"PNGDATA", **overrides) -> tuple[AssetEntry, bytes]:
+    values = {
+        "id": "test-wall",
+        "name": "Test Wallpaper",
+        "description": "Test",
+        "category": "wallpaper",
+        "kind": "file",
+        "url": "https://example.test/wall.png",
+        "sha256": _sha(data),
+        "root": "assets",
+        "target": "test-wall",
+        "filename": "wall.png",
+        "activate": {"background.picture_uri": "{file}"},
+    }
+    values.update(overrides)
+    return AssetEntry(**values), data
+
+
+def _fake_fetcher(data: bytes):
+    def fetcher(_url, destination, expected_sha256=None):
+        target = Path(destination)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return target
+
+    return fetcher
+
+
+class DownloadAndArchiveTests(unittest.TestCase):
+    def test_download_verifies_hash_and_leaves_no_file_on_mismatch(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            payload = b"verified payload"
+            good = root / "good.bin"
+            download_file(
+                "https://example.test/good.bin",
+                good,
+                expected_sha256=_sha(payload),
+                opener=_fake_opener(payload),
+            )
+            self.assertEqual(good.read_bytes(), payload)
+            self.assertEqual(stat.S_IMODE(good.stat().st_mode), 0o600)
+
+            bad = root / "bad.bin"
+            with self.assertRaises(AssetError):
+                download_file(
+                    "https://example.test/bad.bin",
+                    bad,
+                    expected_sha256=_sha(b"other"),
+                    opener=_fake_opener(payload),
+                )
+            self.assertFalse(bad.exists())
+            self.assertEqual(list(root.glob(".bad.bin.*")), [])
+            with self.assertRaises(AssetError):
+                download_file(
+                    "http://example.test/plain.bin",
+                    root / "plain.bin",
+                    expected_sha256=_sha(payload),
+                    opener=_fake_opener(payload),
+                )
+
+    def test_tar_xz_extract_checks_hash_and_rejects_links(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            archive = root / "asset.tar.xz"
+            _write_tar_xz(archive, {"Demo/index.theme": b"[Theme]\n"})
+            dest = root / "out"
+            safe_extract_tar_xz(archive, dest, expected_sha256=sha256_file(archive))
+            self.assertEqual((dest / "Demo" / "index.theme").read_bytes(), b"[Theme]\n")
+            with self.assertRaises(AssetError):
+                safe_extract_tar_xz(
+                    archive, root / "bad-hash", expected_sha256="0" * 64
+                )
+            self.assertFalse((root / "bad-hash").exists())
+
+            linked = root / "linked.tar.xz"
+            with tarfile.open(linked, "w:xz") as tar:
+                info = tarfile.TarInfo("evil")
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/etc/passwd"
+                tar.addfile(info)
+            with self.assertRaises(AssetError):
+                safe_extract_tar_xz(linked, root / "linked-out")
+            self.assertFalse((root / "linked-out").exists())
+
+            internal = root / "internal.tar.xz"
+            with tarfile.open(internal, "w:xz") as tar:
+                data = b"theme data"
+                info = tarfile.TarInfo("Theme/base.xml")
+                info.size = len(data)
+                info.mode = 0o644
+                tar.addfile(info, io.BytesIO(data))
+                link = tarfile.TarInfo("Theme/copy.xml")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "base.xml"
+                tar.addfile(link)
+            out = root / "internal-out"
+            safe_extract_tar_xz(internal, out)
+            copied = out / "Theme" / "copy.xml"
+            self.assertEqual(copied.read_bytes(), b"theme data")
+            self.assertFalse(copied.is_symlink())
+
+
+class AssetStoreTests(IsolatedServiceTestCase):
+    def test_asset_install_activates_and_hash_failure_changes_nothing(self):
+        entry, data = _test_entry()
+        with mock.patch(
+            "scent.core.assets.get_asset", return_value=entry
+        ), mock.patch("scent.core.assets.CATALOG", (entry,)):
+            assets = AssetManager(
+                self.service, fetcher=_fake_fetcher(data)
+            )
+            self.assertFalse(assets.is_installed("test-wall"))
+            result = assets.install("test-wall")
+            self.assertTrue(result.changed)
+            installed = self.paths.assets_dir / "test-wall" / "wall.png"
+            self.assertEqual(installed.read_bytes(), data)
+            self.assertEqual(
+                self.service.get_value("background.picture_uri"),
+                installed.resolve().as_uri(),
+            )
+            self.assertEqual(assets.installed_ids(), ("test-wall",))
+
+            assets.remove("test-wall")
+            self.assertFalse(installed.exists())
+            self.service.revert_owned()
+            self.assertFalse((self.paths.assets_dir / "test-wall").exists())
+
+            bad = AssetManager(
+                self.service, fetcher=_fake_fetcher(b"different bytes")
+            )
+            with self.assertRaises(AssetError):
+                bad.install("test-wall")
+            self.assertFalse((self.paths.assets_dir / "test-wall").exists())
+            self.assertTrue(self.service.ledger.load().is_empty())
+
+    def test_multi_file_asset_installs_verifies_and_removes(self):
+        files = {
+            "index.theme": b"[Sound Theme]\nName=Test\n",
+            "stereo/bell.wav": b"RIFF-test-bell",
+        }
+        entry = AssetEntry(
+            id="test-sound",
+            name="Test Sound Theme",
+            description="Test",
+            category="sounds",
+            kind="files",
+            url="",
+            sha256="",
+            root="sounds",
+            target="TestSound",
+            activate={"system.sound_theme": "TestSound"},
+            files=tuple(
+                AssetFile(
+                    path=name,
+                    url=f"https://example.test/sound/{name}",
+                    sha256=_sha(data),
+                    size=len(data),
+                )
+                for name, data in files.items()
+            ),
+        )
+
+        def fetcher(url, destination, expected_sha256=None):
+            relative = url.split("/sound/", 1)[1]
+            target = Path(destination)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(files[relative])
+            return target
+
+        with mock.patch(
+            "scent.core.assets.get_asset", return_value=entry
+        ), mock.patch("scent.core.assets.CATALOG", (entry,)):
+            assets = AssetManager(self.service, fetcher=fetcher)
+            self.assertFalse(assets.is_installed("test-sound"))
+            result = assets.install("test-sound")
+            self.assertTrue(result.changed)
+            installed = self.paths.sounds_dir / "TestSound"
+            self.assertEqual((installed / "index.theme").read_bytes(), files["index.theme"])
+            self.assertEqual(
+                (installed / "stereo" / "bell.wav").read_bytes(),
+                files["stereo/bell.wav"],
+            )
+            self.assertEqual(
+                self.service.get_value("system.sound_theme"), "TestSound"
+            )
+            self.assertTrue(assets.is_installed("test-sound"))
+
+            assets.remove("test-sound")
+            self.assertFalse(installed.exists())
+            self.assertFalse(assets.is_installed("test-sound"))
+            self.assertEqual(
+                self.service.get_value("system.sound_theme"), "freedesktop"
+            )
+
+            def bad_fetcher(url, destination, expected_sha256=None):
+                relative = url.split("/sound/", 1)[1]
+                target = Path(destination)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"wrong" if relative.endswith("bell.wav") else files[relative])
+                return target
+
+            bad = AssetManager(self.service, fetcher=bad_fetcher)
+            with self.assertRaises(AssetError):
+                bad.install("test-sound")
+            self.assertFalse(installed.exists())
+            self.assertFalse(assets.is_installed("test-sound"))
+
+    def test_sound_theme_asset_is_registered(self):
+        entry = real_get_asset("sound-mackali")
+        self.assertEqual(entry.kind, "files")
+        self.assertEqual(entry.root, "sounds")
+        self.assertEqual(entry.activate, {"system.sound_theme": "macKali"})
+        paths = {item.path for item in entry.files}
+        self.assertIn("index.theme", paths)
+        self.assertIn("stereo/bell.wav", paths)
+
+    def test_extension_asset_on_off_reverts_only_itself(self):
+        entry, data = _test_entry()
+        extension = Extension(
+            id="test-ext",
+            name="Test Extension",
+            description="Test",
+            icon="test",
+            kind="asset",
+            asset_id="test-wall",
+        )
+        before_uri = self.service.get_value("background.picture_uri")
+        with mock.patch(
+            "scent.core.assets.get_asset", return_value=entry
+        ), mock.patch("scent.core.assets.CATALOG", (entry,)), mock.patch(
+            "scent.core.extensions.get_extension", return_value=extension
+        ):
+            assets = AssetManager(
+                self.service, fetcher=_fake_fetcher(data)
+            )
+            extensions = ExtensionManager(self.service, assets)
+            self.service.set_value("appearance.animations", False)
+            extensions.set_enabled("test-ext", True)
+            self.assertTrue(extensions.is_enabled("test-ext"))
+            self.assertEqual(
+                self.service.get_value("background.picture_uri"),
+                (self.paths.assets_dir / "test-wall" / "wall.png")
+                .resolve()
+                .as_uri(),
+            )
+            extensions.set_enabled("test-ext", False)
+            self.assertFalse(extensions.is_enabled("test-ext"))
+            self.assertEqual(
+                self.service.get_value("background.picture_uri"), before_uri
+            )
+            self.assertFalse(
+                (self.paths.assets_dir / "test-wall").exists()
+            )
+            self.assertFalse(self.service.get_value("appearance.animations"))
+
+    def test_traffic_lights_extension_round_trip(self):
+        manager = ExtensionManager(self.service, AssetManager(self.service))
+        self.assertFalse(manager.is_enabled("traffic-lights"))
+        manager.set_enabled("traffic-lights", True)
+        self.assertTrue(self.service.get_css_values()["appearance.traffic_lights"])
+        self.assertIn("traffic_lights", CSS_SNIPPETS)
+        manager.set_enabled("traffic-lights", False)
+        self.assertFalse(self.service.get_css_values()["appearance.traffic_lights"])
+
+
+class PauseResumeTests(IsolatedServiceTestCase):
+    def test_pause_reverts_all_and_resume_reapplies_without_losing_ledger(self):
+        entry, data = _test_entry()
+        with mock.patch(
+            "scent.core.assets.get_asset", return_value=entry
+        ), mock.patch("scent.core.assets.CATALOG", (entry,)):
+            assets = AssetManager(
+                self.service, fetcher=_fake_fetcher(data)
+            )
+            self.service.set_value("appearance.animations", False)
+            self.service.set_value("appearance.traffic_lights", True)
+            assets.install("test-wall")
+            ledger_before = self.service.ledger.load().resources
+
+            self.service.pause()
+            self.assertTrue(self.service.is_paused())
+            self.assertTrue(self.service.get_value("appearance.animations"))
+            self.assertFalse(
+                self.service.get_css_values()["appearance.traffic_lights"]
+            )
+            self.assertFalse(
+                (self.paths.assets_dir / "test-wall").exists()
+            )
+            self.assertEqual(self.service.ledger.load().resources, ledger_before)
+            with self.assertRaises(ScentPausedError):
+                self.service.set_value("appearance.animations", False)
+
+            self.service.resume()
+            self.assertFalse(self.service.is_paused())
+            self.assertFalse(self.service.get_value("appearance.animations"))
+            self.assertTrue(
+                self.service.get_css_values()["appearance.traffic_lights"]
+            )
+            self.assertTrue(
+                (self.paths.assets_dir / "test-wall" / "wall.png").is_file()
+            )
+
+            self.service.revert_owned()
+            self.assertTrue(self.service.get_value("appearance.animations"))
+            self.assertFalse(
+                (self.paths.assets_dir / "test-wall").exists()
+            )
+
+
+class ProfileV4Tests(IsolatedServiceTestCase):
+    def test_profile_v4_saves_assets_and_extensions_and_restores_them(self):
+        entry, data = _test_entry()
+
+        def fake_get_asset(asset_id):
+            if asset_id == entry.id:
+                return entry
+            return real_get_asset(asset_id)
+
+        with mock.patch(
+            "scent.core.assets.get_asset", side_effect=fake_get_asset
+        ), mock.patch("scent.core.assets.CATALOG", (entry,)):
+            assets = AssetManager(
+                self.service, fetcher=_fake_fetcher(data)
+            )
+            extensions = ExtensionManager(self.service, assets)
+            manager = ProfileManager(
+                self.service,
+                self.paths.profiles_dir,
+                assets=assets,
+                extensions=extensions,
+            )
+            extensions.set_enabled("traffic-lights", True)
+            assets.install("test-wall")
+            saved = manager.save_profile("Full", "with assets")
+            data_doc = json.loads(saved.path.read_text(encoding="utf-8"))
+            self.assertEqual(data_doc["version"], 4)
+            self.assertIn("test-wall", data_doc["assets"])
+            self.assertIn("traffic-lights", data_doc["extensions"])
+
+            extensions.set_enabled("traffic-lights", False)
+            assets.remove("test-wall")
+            loaded = manager.load_profile(saved.path)
+            self.assertEqual(loaded.assets, ("test-wall",))
+            self.assertEqual(loaded.extensions, ("traffic-lights",))
+            manager.apply_profile(loaded)
+            self.assertTrue(extensions.is_enabled("traffic-lights"))
+            self.assertTrue(assets.is_installed("test-wall"))
+
+    def test_profile_v3_still_loads_and_saves_as_v4(self):
+        manager = ProfileManager(self.service, self.paths.profiles_dir)
+        self.paths.profiles_dir.mkdir(parents=True, exist_ok=True)
+        v3 = self.paths.profiles_dir / "legacy.scent"
+        v3.write_text(
+            json.dumps(
+                {
+                    "format": PROFILE_FORMAT,
+                    "version": 3,
+                    "name": "Legacy",
+                    "values": {"appearance.animations": False},
+                    "assets": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        loaded = manager.load_profile(v3)
+        self.assertEqual(loaded.extensions, ())
+        self.assertEqual(loaded.values["appearance.animations"], False)
+        saved = manager.save_profile("Legacy", overwrite=True)
+        saved_doc = json.loads(saved.path.read_text(encoding="utf-8"))
+        self.assertEqual(saved_doc["version"], PROFILE_VERSION)
+        self.assertEqual(PROFILE_VERSION, 4)
+
+
+class UpdateTests(unittest.TestCase):
+    def test_version_compare_and_manual_check(self):
+        self.assertEqual(parse_version("v1.2.3"), (1, 2, 3))
+        self.assertTrue(is_newer("1.10.0", "1.9.0"))
+        self.assertFalse(is_newer("0.1.0", "0.1.0"))
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            env = {
+                "HOME": str(root / "home"),
+                "SCENT_GTK4_CSS_PATH": str(root / "gtk.css"),
+                "SCENT_PROFILES_DIR": str(root / "profiles"),
+            }
+            with mock.patch.dict(os.environ, env, clear=True):
+                paths = AppPaths.from_environment()
+            manifest = json.dumps(
+                {"version": "1.2.0", "url": "https://example.test/scent"}
+            ).encode("utf-8")
+            checker = UpdateChecker(
+                paths,
+                current_version="1.0.0",
+                manifest_url="https://example.test/update.json",
+                opener=_fake_opener(manifest),
+            )
+            info = checker.check()
+            self.assertTrue(info.newer)
+            self.assertEqual(info.latest, "1.2.0")
+            self.assertFalse(checker.notify_enabled())
+            checker.set_notify_enabled(True)
+            self.assertTrue(checker.notify_enabled())
+
+            broken = UpdateChecker(
+                paths,
+                current_version="1.0.0",
+                manifest_url="https://example.test/update.json",
+                opener=_fake_opener(b"not json"),
+            )
+            with self.assertRaises(AssetError):
+                broken.check()
 
 
 if __name__ == "__main__":

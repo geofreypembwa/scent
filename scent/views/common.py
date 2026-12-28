@@ -4,10 +4,15 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, GLib, Gtk
 
 from scent.core.registry import choice_options, get_control
 from scent.core.service import ControlService, TransactionResult
+
+
+def escape_markup(text: object) -> str:
+    """Escape dynamic text for Adw row subtitles that parse Pango markup."""
+    return GLib.markup_escape_text(str(text))
 
 
 def show_toast(window: Adw.ApplicationWindow, message: str) -> None:
@@ -26,7 +31,7 @@ def apply_availability(
     else:
         reason = service.availability_reason(control_id) or "Unavailable on this system"
         if hasattr(row, "set_subtitle"):
-            row.set_subtitle(f"Unavailable: {reason}")
+            row.set_subtitle(escape_markup(f"Unavailable: {reason}"))
         row.set_tooltip_text(reason)
     return available
 

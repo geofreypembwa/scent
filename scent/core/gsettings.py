@@ -31,6 +31,7 @@ SCHEMA_INPUT_SOURCES = "org.gnome.desktop.input-sources"
 SCHEMA_CALENDAR = "org.gnome.desktop.calendar"
 SCHEMA_DATETIME = "org.gnome.desktop.datetime"
 SCHEMA_NOTIFICATIONS = "org.gnome.desktop.notifications"
+SCHEMA_SOUND = "org.gnome.desktop.sound"
 
 SUPPORTED_TYPES = (
     "b",

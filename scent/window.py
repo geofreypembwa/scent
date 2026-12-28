@@ -4,23 +4,32 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional
 
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, GLib, Gtk
 
+from scent.core.assets import AssetManager
 from scent.core.capabilities import CAPABILITY_PAGES
 from scent.core.errors import RecoveryError, StorageError
+from scent.core.extensions import ExtensionManager
 from scent.core.gsettings import GioSettingsBackend, SettingsBackend
 from scent.core.paths import AppPaths
 from scent.core.profiles import ProfileManager
 from scent.core.service import ControlChange, ControlService
+from scent.core.updates import UpdateChecker
 from scent.views.capability_view import CapabilityPage, SearchView
 from scent.views.common import show_toast
+from scent.views.customize_view import CustomizeView
 from scent.views.presets_view import PresetsView
 from scent.views.profiles_view import ProfilesView
+from scent.views.recovery_view import RecoveryView
+from scent.views.updates_view import UpdatesView
 
 PAGE_NAMES = (
     "presets",
+    "customize",
     *(page.id for page in CAPABILITY_PAGES),
     "profiles",
+    "recovery",
+    "updates",
 )
 MAX_UNDO_ENTRIES = 30
 
@@ -61,8 +70,14 @@ class ScentWindow(Adw.ApplicationWindow):
                 raise ValueError("Pass backend only when creating a new service")
             paths = paths or service.paths
         self.service = service
+        self.assets = AssetManager(self.service)
+        self.extensions = ExtensionManager(self.service, self.assets)
+        self.updates = UpdateChecker(paths)
         self.profile_manager = profile_manager or ProfileManager(
-            self.service, paths.profiles_dir
+            self.service,
+            paths.profiles_dir,
+            assets=self.assets,
+            extensions=self.extensions,
         )
 
         self._recovery_error: str | None = None
@@ -84,14 +99,31 @@ class ScentWindow(Adw.ApplicationWindow):
         self.topbar_view = self.capability_views["topbar"]
         self.appearance_view = self.capability_views["appearance"]
         self.system_view = self.capability_views["system"]
-        self.profiles_view = ProfilesView(
-            self.service, self, self.refresh_views, self.profile_manager
+        self.customize_view = CustomizeView(
+            self.service,
+            self.assets,
+            self.extensions,
+            self,
+            self.refresh_views,
         )
+        self.profiles_view = ProfilesView(
+            self.service,
+            self,
+            self.refresh_views,
+            self.profile_manager,
+        )
+        self.recovery_view = RecoveryView(
+            self.service, self, self.refresh_views
+        )
+        self.updates_view = UpdatesView(self.updates, self)
         self.search_view = SearchView(self)
         self._views = (
             self.presets_view,
+            self.customize_view,
             *self.capability_views.values(),
             self.profiles_view,
+            self.recovery_view,
+            self.updates_view,
         )
 
         self.stack = Adw.ViewStack()
@@ -100,6 +132,12 @@ class ScentWindow(Adw.ApplicationWindow):
             "presets",
             self.presets_view.get_title(),
             self.presets_view.get_icon_name(),
+        )
+        self.stack.add_titled_with_icon(
+            self.customize_view,
+            "customize",
+            self.customize_view.get_title(),
+            self.customize_view.get_icon_name(),
         )
         for page in CAPABILITY_PAGES:
             view = self.capability_views[page.id]
@@ -114,6 +152,18 @@ class ScentWindow(Adw.ApplicationWindow):
             "profiles",
             self.profiles_view.get_title(),
             self.profiles_view.get_icon_name(),
+        )
+        self.stack.add_titled_with_icon(
+            self.recovery_view,
+            "recovery",
+            self.recovery_view.get_title(),
+            self.recovery_view.get_icon_name(),
+        )
+        self.stack.add_titled_with_icon(
+            self.updates_view,
+            "updates",
+            self.updates_view.get_title(),
+            self.updates_view.get_icon_name(),
         )
         self.stack.add_titled_with_icon(
             self.search_view,
@@ -145,6 +195,13 @@ class ScentWindow(Adw.ApplicationWindow):
         self.search_entry.connect("search-changed", self._on_search_changed)
         self.header_bar.set_title_widget(self.search_entry)
 
+        self.pause_button = Gtk.Button.new_from_icon_name(
+            "media-playback-pause-symbolic"
+        )
+        self.pause_button.set_tooltip_text("Pause Scent")
+        self.pause_button.connect("clicked", self._on_pause_clicked)
+        self.header_bar.pack_end(self.pause_button)
+
         self.review_button = Gtk.Button.new_from_icon_name("view-reveal-symbolic")
         self.review_button.set_tooltip_text("Review differences from GNOME defaults")
         self.review_button.connect("clicked", self._on_review_clicked)
@@ -156,10 +213,21 @@ class ScentWindow(Adw.ApplicationWindow):
         self.undo_button.connect("clicked", self._on_undo_clicked)
         self.header_bar.pack_end(self.undo_button)
 
+        self.pause_banner = Adw.Banner()
+        self.pause_banner.set_title(
+            "Scent is paused. Scent changes are reverted until you resume."
+        )
+        self.pause_banner.set_button_label("Resume")
+        self.pause_banner.set_revealed(False)
+        self.pause_banner.connect("button-clicked", self._on_pause_clicked)
+
         toolbar_view = Adw.ToolbarView()
         toolbar_view.add_top_bar(self.header_bar)
+        toolbar_view.add_top_bar(self.pause_banner)
         toolbar_view.set_content(self.toast_overlay)
         self.set_content(toolbar_view)
+
+        self._update_pause_state()
 
         if self._recovery_error is not None:
             self.connect("map", self._show_recovery_error)
@@ -221,7 +289,7 @@ class ScentWindow(Adw.ApplicationWindow):
         except Exception as exc:
             row = Adw.ActionRow()
             row.set_title("Could not review changes")
-            row.set_subtitle(str(exc))
+            row.set_subtitle(GLib.markup_escape_text(str(exc)))
             group.add(row)
         else:
             if not changes:
@@ -233,8 +301,10 @@ class ScentWindow(Adw.ApplicationWindow):
                 row = Adw.ActionRow()
                 row.set_title(change.label)
                 row.set_subtitle(
-                    f"{_format_change_value(change.current)}  →  "
-                    f"Default: {_format_change_value(change.default)}"
+                    GLib.markup_escape_text(
+                        f"{_format_change_value(change.current)}  →  "
+                        f"Default: {_format_change_value(change.default)}"
+                    )
                 )
                 group.add(row)
 
@@ -269,7 +339,40 @@ class ScentWindow(Adw.ApplicationWindow):
         self.stack.get_page(self.search_view).set_visible(False)
         self.stack.set_visible_child_name(page_id)
 
+    def _on_pause_clicked(self, *_args) -> None:
+        paused = self.service.is_paused()
+        try:
+            if paused:
+                self.service.resume()
+            else:
+                self.service.pause()
+        except Exception as exc:
+            show_toast(
+                self,
+                f"Could not {'resume' if paused else 'pause'} Scent: {exc}",
+            )
+        self.refresh_views()
+        show_toast(
+            self,
+            "Scent resumed." if paused else "Scent paused. Changes are reverted.",
+        )
+
+    def _update_pause_state(self) -> None:
+        try:
+            paused = self.service.is_paused()
+        except Exception:
+            paused = False
+        self.stack.set_sensitive(not paused)
+        self.pause_banner.set_revealed(paused)
+        if paused:
+            self.pause_button.set_icon_name("media-playback-start-symbolic")
+            self.pause_button.set_tooltip_text("Resume Scent")
+        else:
+            self.pause_button.set_icon_name("media-playback-pause-symbolic")
+            self.pause_button.set_tooltip_text("Pause Scent")
+
     def refresh_views(self) -> None:
+        self._update_pause_state()
         for view in self._views:
             view.reload()
         query = self.search_entry.get_text().strip()

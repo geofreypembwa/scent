@@ -1,4 +1,4 @@
-"""Profile save, restore, import/export, and recovery controls."""
+"""Profile save, restore, import, and export controls."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from scent.core.profiles import PROFILE_SUFFIX, Profile, ProfileManager
 from scent.core.service import ControlService
 from scent.views.common import (
     confirm_action,
-    confirm_reset,
+    escape_markup,
     run_change,
     show_toast,
     skipped_message,
@@ -35,52 +35,13 @@ class ProfilesView(Adw.PreferencesPage):
         self._saved_rows: list[Adw.ActionRow] = []
         self._scent_filter: Optional[Gtk.FileFilter] = None
 
-        self.set_title("Backup and Profiles")
+        self.set_title("Profiles")
         self.set_icon_name("document-save-symbolic")
 
-        self._build_recovery_group()
         self._build_backup_group()
         self._build_import_group()
         self._build_saved_profiles_group()
         self.reload()
-
-    def _build_recovery_group(self) -> None:
-        group = Adw.PreferencesGroup()
-        group.set_title("Safety and Recovery")
-        group.set_description(
-            "Undo changes Scent made or return available supported settings to GNOME defaults."
-        )
-        self.add(group)
-
-        self.recovery_status_row = Adw.ActionRow()
-        self.recovery_status_row.set_title("Scent State")
-        self.recovery_status_row.set_icon_name("dialog-information-symbolic")
-        group.add(self.recovery_status_row)
-
-        self.revert_row = Adw.ActionRow()
-        self.revert_row.set_title("Revert Scent Changes")
-        self.revert_row.set_subtitle(
-            "Restore settings and CSS recorded in Scent's ownership ledger"
-        )
-        self.revert_button = Gtk.Button()
-        self.revert_button.set_label("Revert")
-        self.revert_button.set_valign(Gtk.Align.CENTER)
-        self.revert_button.connect("clicked", self._on_revert_clicked)
-        self.revert_row.add_suffix(self.revert_button)
-        group.add(self.revert_row)
-
-        self.reset_row = Adw.ActionRow()
-        self.reset_row.set_title("Reset to GNOME Defaults")
-        self.reset_row.set_subtitle(
-            "Reset all available supported settings and remove Scent-managed CSS"
-        )
-        self.reset_button = Gtk.Button()
-        self.reset_button.set_label("Reset")
-        self.reset_button.set_valign(Gtk.Align.CENTER)
-        self.reset_button.add_css_class("destructive-action")
-        self.reset_button.connect("clicked", self._on_reset_clicked)
-        self.reset_row.add_suffix(self.reset_button)
-        group.add(self.reset_row)
 
     def _build_backup_group(self) -> None:
         group = Adw.PreferencesGroup()
@@ -168,7 +129,7 @@ class ProfilesView(Adw.PreferencesPage):
                 count = len(profile.skipped)
                 noun = "control" if count == 1 else "controls"
                 subtitle_parts.append(f"{count} unavailable {noun} will be skipped")
-            row.set_subtitle(" — ".join(subtitle_parts))
+            row.set_subtitle(escape_markup(" — ".join(subtitle_parts)))
             row.set_tooltip_text(
                 f"{profile.description or profile.name}\nFile: {filename}"
             )
@@ -198,75 +159,6 @@ class ProfilesView(Adw.PreferencesPage):
 
             self.saved_group.add(row)
             self._saved_rows.append(row)
-
-    def _refresh_recovery(self) -> None:
-        state_error: Optional[str] = None
-        try:
-            owned = self.service.has_owned_changes()
-        except Exception as exc:
-            owned = None
-            state_error = str(exc)
-        try:
-            resettable = self.service.has_resettable_changes()
-        except Exception as exc:
-            resettable = None
-            if state_error is None:
-                state_error = str(exc)
-
-        self.revert_button.set_sensitive(True if owned is None else owned)
-        self.reset_button.set_sensitive(True if resettable is None else resettable)
-
-        if state_error is not None:
-            self.recovery_status_row.set_subtitle(
-                f"Some ownership state could not be checked: {state_error}"
-            )
-            self.recovery_status_row.set_icon_name("dialog-warning-symbolic")
-            return
-
-        self.recovery_status_row.set_icon_name("dialog-information-symbolic")
-        if owned:
-            text = (
-                "Scent has recorded changes it can revert. Resetting resets all "
-                "available settings and removes managed CSS."
-            )
-        elif resettable:
-            text = (
-                "Supported settings differ from GNOME defaults or Scent manages "
-                "CSS. Revert is unavailable because no Scent ownership record exists."
-            )
-        else:
-            text = (
-                "No Scent-owned changes are recorded and available supported "
-                "settings match their defaults."
-            )
-        self.recovery_status_row.set_subtitle(text)
-
-    def _on_revert_clicked(self, _button: Gtk.Button) -> None:
-        def _revert() -> None:
-            run_change(
-                self.window,
-                self.service.revert_owned,
-                refresh=self.on_changed,
-                success_message="Reverted Scent-managed changes",
-                result_message=lambda result: skipped_message(self.service, result),
-                error_prefix="Could not revert Scent changes",
-            )
-
-        confirm_action(
-            self.window,
-            heading="Revert Scent changes?",
-            body=(
-                "Settings and stylesheet content recorded in Scent's ownership "
-                "ledger will be restored to their pre-Scent values. Changes made "
-                "outside Scent are not touched."
-            ),
-            confirm_label="Revert",
-            on_confirm=_revert,
-            destructive=True,
-        )
-
-    def _on_reset_clicked(self, _button: Gtk.Button) -> None:
-        confirm_reset(self.window, self.service, self.on_changed)
 
     def _on_save_clicked(self, _button: Gtk.Button) -> None:
         name = self.name_entry.get_text().strip() or "Custom Desktop"
@@ -473,5 +365,4 @@ class ProfilesView(Adw.PreferencesPage):
         return filters
 
     def reload(self) -> None:
-        self._refresh_recovery()
         self._refresh_saved_profiles()

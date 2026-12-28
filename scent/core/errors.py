@@ -47,3 +47,11 @@ class TransactionError(ScentError):
 
 class RecoveryError(TransactionError):
     """Raised when an interrupted transaction cannot be recovered."""
+
+
+class AssetError(ScentError):
+    """Raised when an asset download, hash check, or file tree is unsafe."""
+
+
+class ScentPausedError(ScentError):
+    """Raised when a change is requested while Scent is paused."""

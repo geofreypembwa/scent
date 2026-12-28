@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from scent.core.capabilities import ControlDefinition
@@ -18,6 +19,7 @@ from scent.core.gsettings import (
     SCHEMA_NOTIFICATIONS,
     SCHEMA_SCREENSAVER,
     SCHEMA_SHELL,
+    SCHEMA_SOUND,
     SCHEMA_TOUCHPAD,
     SCHEMA_WM_KEYBINDINGS,
     SCHEMA_WM_PREF,
@@ -55,10 +57,19 @@ window.csd {
 }
 """
 
+
+def _load_traffic_lights_css() -> str:
+    path = Path(__file__).resolve().parent.parent / "data" / "traffic-lights-gtk4.css"
+    return path.read_text(encoding="utf-8")
+
+
+CSS_TRAFFIC_LIGHTS = _load_traffic_lights_css()
+
 CSS_SNIPPETS = {
     "rounded_corners": CSS_ROUNDED_CORNERS,
     "subtle_borders": CSS_SUBTLE_BORDERS,
     "compact_headers": CSS_COMPACT_HEADERS,
+    "traffic_lights": CSS_TRAFFIC_LIGHTS,
 }
 
 CHOICE_OPTIONS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -189,8 +200,9 @@ def _css_control(
     css_feature: str,
     *,
     group: str,
+    category: Optional[str] = None,
 ) -> ControlDefinition:
-    category = control_id.split(".", 1)[0]
+    category = category or control_id.split(".", 1)[0]
     return ControlDefinition(
         id=control_id,
         label=label,
@@ -381,6 +393,22 @@ SETTING_CONTROLS: tuple[ControlDefinition, ...] = (
         group="Theme",
     ),
     _setting_control(
+        "appearance.gtk_theme",
+        "GTK Theme",
+        "Theme name used for GTK applications.",
+        SCHEMA_INTERFACE,
+        "gtk-theme",
+        group="Theme",
+    ),
+    _setting_control(
+        "appearance.icon_theme",
+        "Icon Theme",
+        "Icon theme name used for applications and the desktop.",
+        SCHEMA_INTERFACE,
+        "icon-theme",
+        group="Theme",
+    ),
+    _setting_control(
         "appearance.font_name",
         "Interface Font",
         "Font used for interface text.",
@@ -503,6 +531,14 @@ SETTING_CONTROLS: tuple[ControlDefinition, ...] = (
         SCHEMA_SHELL,
         "favorite-apps",
         group="Favorites",
+    ),
+    _setting_control(
+        "system.sound_theme",
+        "Sound Theme",
+        "Desktop sound theme name, for example macKali or freedesktop.",
+        SCHEMA_SOUND,
+        "theme-name",
+        group="Sound",
     ),
     _setting_control(
         "system.tap_to_click",
@@ -790,6 +826,14 @@ CSS_CONTROLS: tuple[ControlDefinition, ...] = (
         "Reduce padding in header bars for more usable space.",
         "compact_headers",
         group="Compact Styling",
+    ),
+    _css_control(
+        "appearance.traffic_lights",
+        "Traffic Light Window Controls",
+        "Paint window buttons as macOS-style colored circles in GTK 4 apps.",
+        "traffic_lights",
+        group="Window Styling",
+        category="customize",
     ),
 )
 

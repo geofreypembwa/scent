@@ -6,6 +6,28 @@ All notable changes to Scent are documented in this file.
 
 ### Added
 
+- Added the pinned macKali Sound Theme to Customize. It is a multi-file asset:
+  Scent downloads each file, checks each SHA-256 hash, installs the theme to
+  `~/.local/share/sounds`, and selects it with the new Sound Theme control.
+- Added an Appearance Store with a pinned HTTPS asset catalog and SHA-256
+  hashes for wallpapers, GTK themes, and the Inter font. Downloads start only
+  when the user turns on an asset switch.
+- Added safe `.zip` and `.tar.xz` extraction with hash verification, size
+  limits, and rejection of traversal paths, links, special files, duplicates,
+  and encrypted entries.
+- Added an opt-in Extensions page with one switch per extension, including
+  macKali's GTK 4 traffic-light window controls as a managed CSS snippet.
+  Turning a switch off reverts only that extension.
+- Added Pause and Resume in the header bar. Pause stores the current Scent
+  state, restores pre-Scent state while keeping the ledger, and blocks edits;
+  Resume reapplies the saved state. Interrupted pause transactions recover on
+  startup.
+- Upgraded profiles to format version 4 with installed asset references and
+  enabled extension identifiers. Version 2 and 3 documents still load.
+- Added manual Check for Updates with an optional desktop notification and the
+  `SCENT_UPDATE_URL` override. Scent never checks at startup.
+- Added GTK Theme and Icon Theme controls plus the Traffic Light Window
+  Controls CSS control (74 controls total).
 - Added multi-resource transaction support with version 2 ledger and journal
   formats, transparent loading of version 1 files, reverse-order rollback, and
   startup recovery for interrupted settings and CSS changes.
@@ -27,6 +49,12 @@ All notable changes to Scent are documented in this file.
 
 ### Changed
 
+- File-backed assets now create missing destination folders before install, so
+  themes, fonts, and sounds install on a clean user account.
+- Regrouped the sidebar by user task: merged the Appearance Store and Extensions
+  pages into one Customize page with one switch per item, split Profiles,
+  Recovery, and Updates into separate pages, and moved Traffic Light Window
+  Controls out of the Appearance page to avoid duplicate switches.
 - Relicensed Scent under `GPL-3.0-only` and added the full license text plus
   setuptools license metadata.
 - Preserved legacy control IDs for profile and preset compatibility while

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Literal, Mapping, Optional, Sequence
 
 from scent.core.css_engine import (
@@ -14,13 +15,22 @@ from scent.core.css_engine import (
     parse_managed_css,
 )
 from scent.core.errors import (
+    AssetError,
     RecoveryError,
     ScentError,
+    ScentPausedError,
     SettingsUnavailableError,
     StorageError,
     TransactionError,
     UnknownControlError,
     ValidationError,
+)
+from scent.core.file_provider import AssetLocations, FileProvider
+from scent.core.files import (
+    FILE_PREFIX,
+    FileSnapshot,
+    file_resource_id,
+    validate_asset_id,
 )
 from scent.core.gsettings import SettingSpec, SettingState, SettingTarget, SettingsBackend
 from scent.core.layout import preserve_window_specials, parse_button_layout
@@ -111,9 +121,15 @@ class ControlService:
         self.backend = backend
         self.css_engine = css_engine or CssEngine(paths.css_file, paths.css_backup_file)
         self.ledger = ledger or OwnershipLedger(paths.ledger_file)
+        self.asset_locations = AssetLocations(paths)
         self._providers: dict[str, ResourceProvider] = {
             "gsettings": GSettingsProvider(backend),
             "css": CssProvider(self.css_engine),
+            "file": FileProvider(
+                paths.assets_dir,
+                paths.file_backups_dir,
+                self.asset_locations,
+            ),
         }
         self._signal_handlers: list[tuple[SettingTarget, int]] = []
         self._specs: dict[str, SettingSpec] = {}
@@ -450,6 +466,20 @@ class ControlService:
                         control.id for control in CSS_CONTROLS
                     )
                     continue
+                if resource_id.startswith(FILE_PREFIX):
+                    try:
+                        FileSnapshot.from_dict(dict(snapshot))
+                    except AssetError as exc:
+                        raise ValidationError(
+                            f"Cannot revert invalid file record {resource_id!r}: {exc}"
+                        ) from exc
+                    actions.append(
+                        ResourceAction(
+                            resource_id, "restore", {"snapshot": dict(snapshot)}
+                        )
+                    )
+                    changed_controls.append(resource_id)
+                    continue
                 target = target_for_resource_id(resource_id)
                 try:
                     spec = self.backend.describe(target.schema_id, target.key)
@@ -495,6 +525,8 @@ class ControlService:
             )
             if resource_id == CSS_RESOURCE_ID:
                 changed_controls.extend(control.id for control in CSS_CONTROLS)
+            elif resource_id.startswith(FILE_PREFIX):
+                changed_controls.append(resource_id)
             else:
                 target = target_for_resource_id(resource_id)
                 control = CONTROLS_BY_TARGET.get(target.identifier)
@@ -509,8 +541,137 @@ class ControlService:
             operation="restore",
         )
 
+    def install_asset(self, asset_id: str, source_dir: str | Path) -> TransactionResult:
+        """Install a prepared asset tree through the transaction journal."""
+        resource_id = file_resource_id(asset_id)
+        action = ResourceAction(
+            resource_id, "install", {"source": str(source_dir)}
+        )
+        return self._execute_actions(
+            [action],
+            changed_controls=(resource_id,),
+            ownership=True,
+            clear_ledger=False,
+            operation="install-asset",
+        )
+
+    def remove_asset(self, asset_id: str) -> TransactionResult:
+        """Remove a Scent-managed asset tree, keeping its first-touch record."""
+        validate_asset_id(asset_id)
+        resource_id = file_resource_id(asset_id)
+        action = ResourceAction(resource_id, "remove")
+        return self._execute_actions(
+            [action],
+            changed_controls=(resource_id,),
+            ownership=True,
+            clear_ledger=False,
+            operation="remove-asset",
+        )
+
     def has_owned_changes(self) -> bool:
         return not self.ledger.load().is_empty()
+
+    def is_paused(self) -> bool:
+        return self.paths.pause_file.exists()
+
+    def _unlink_pause_file(self) -> None:
+        try:
+            self.paths.pause_file.unlink(missing_ok=True)
+        except OSError as exc:
+            raise StorageError(
+                f"Could not clear the paused state: {exc}"
+            ) from exc
+
+    def _load_pause_desired(self) -> dict[str, dict[str, Any]]:
+        try:
+            raw = json.loads(
+                self.paths.pause_file.read_text(encoding="utf-8")
+            )
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise RecoveryError(
+                f"Could not read paused state: {exc}"
+            ) from exc
+        desired = raw.get("desired") if isinstance(raw, dict) else None
+        if not isinstance(desired, dict):
+            raise RecoveryError("Paused state file is invalid")
+        result: dict[str, dict[str, Any]] = {}
+        for resource_id, snapshot in desired.items():
+            if not isinstance(resource_id, str) or not isinstance(snapshot, dict):
+                raise RecoveryError("Paused state entry is invalid")
+            self._validate_resource_snapshot(resource_id, snapshot)
+            result[resource_id] = dict(snapshot)
+        return result
+
+    def pause(self) -> TransactionResult:
+        """Temporarily restore pre-Scent state while keeping the ledger."""
+        with file_lock(self.paths.lock_file):
+            if self.is_paused():
+                return TransactionResult()
+            record = self.ledger.load()
+            desired: dict[str, dict[str, Any]] = {}
+            actions: list[ResourceAction] = []
+            for resource_id, snapshot in record.resources.items():
+                provider = self._provider(resource_id)
+                try:
+                    current = provider.capture(resource_id)
+                except (ScentError, KeyError):
+                    continue
+                desired[resource_id] = current
+                actions.append(
+                    ResourceAction(
+                        resource_id, "restore", {"snapshot": dict(snapshot)}
+                    )
+                )
+            try:
+                atomic_write_json(
+                    self.paths.pause_file,
+                    {"version": 1, "desired": desired},
+                    mode=0o600,
+                )
+            except StorageError as exc:
+                raise TransactionError(
+                    f"Could not save paused state: {exc}"
+                ) from exc
+            try:
+                result = self._execute_locked(
+                    actions,
+                    changed_controls=tuple(desired),
+                    ownership=False,
+                    clear_ledger=False,
+                    operation="pause",
+                )
+            except Exception:
+                self._unlink_pause_file()
+                raise
+            return TransactionResult(
+                changed_controls=tuple(desired),
+                before_resources=result.before_resources,
+            )
+
+    def resume(self) -> TransactionResult:
+        """Reapply the changes saved when Scent was paused."""
+        with file_lock(self.paths.lock_file):
+            if not self.is_paused():
+                return TransactionResult()
+            desired = self._load_pause_desired()
+            actions = [
+                ResourceAction(
+                    resource_id, "restore", {"snapshot": dict(snapshot)}
+                )
+                for resource_id, snapshot in desired.items()
+            ]
+            result = self._execute_locked(
+                actions,
+                changed_controls=tuple(desired),
+                ownership=False,
+                clear_ledger=False,
+                operation="resume",
+            )
+            self._unlink_pause_file()
+            return TransactionResult(
+                changed_controls=tuple(desired),
+                before_resources=result.before_resources,
+            )
 
     def has_managed_css(self) -> bool:
         snapshot = self.css_engine.snapshot()
@@ -561,6 +722,11 @@ class ControlService:
             try:
                 self._rollback(journal)
                 self._remove_journal()
+                if journal.operation == "pause":
+                    try:
+                        self.paths.pause_file.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             except Exception as exc:
                 raise RecoveryError(
                     f"Could not recover interrupted Scent transaction: {exc}"
@@ -578,6 +744,12 @@ class ControlService:
         if resource_id == CSS_RESOURCE_ID:
             CssSnapshot.from_dict(dict(snapshot))
             return
+        if resource_id.startswith(FILE_PREFIX):
+            try:
+                FileSnapshot.from_dict(dict(snapshot))
+            except AssetError as exc:
+                raise ValidationError(str(exc)) from exc
+            return
         target = target_for_resource_id(resource_id)
         self.backend.describe(target.schema_id, target.key)
         SettingState.from_dict(dict(snapshot))
@@ -591,6 +763,13 @@ class ControlService:
                 pre = CssSnapshot.from_dict(dict(pre_resources[action.resource_id]))
                 anticipated = expected_css_snapshot(pre, action)
                 expected[action.resource_id] = anticipated.to_dict()
+                continue
+            if action.resource_id.startswith(FILE_PREFIX):
+                expected[action.resource_id] = self._provider(
+                    action.resource_id
+                ).expected_snapshot(
+                    action.resource_id, pre_resources[action.resource_id], action
+                )
                 continue
             target = target_for_resource_id(action.resource_id)
             if action.kind == "set":
@@ -634,6 +813,13 @@ class ControlService:
         operation: str,
     ) -> TransactionResult:
         action_list = list(actions)
+        if self.paths.pause_file.exists() and operation not in (
+            "pause",
+            "resume",
+        ):
+            raise ScentPausedError(
+                "Scent is paused. Resume Scent before making changes."
+            )
         if not action_list and not clear_ledger:
             return TransactionResult()
         if self.paths.journal_file.exists():
@@ -805,6 +991,11 @@ class ControlService:
                     raise StorageError("Transaction journal resource is invalid")
                 if resource_id == CSS_RESOURCE_ID:
                     CssSnapshot.from_dict(snapshot)
+                elif resource_id.startswith(FILE_PREFIX):
+                    try:
+                        FileSnapshot.from_dict(snapshot)
+                    except AssetError as exc:
+                        raise StorageError(str(exc)) from exc
                 else:
                     target = target_for_resource_id(resource_id)
                     SettingState.from_dict(snapshot)

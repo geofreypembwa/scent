@@ -11,12 +11,24 @@ root. Downloads are optional and start only when you pick an item.
   generated capability pages for Windows, Top Bar, Appearance, System, Input,
   Background, Notifications, and Shortcuts, plus Profiles, Recovery, and
   Updates.
-- 75 registered controls: 71 native GSettings controls and 4 bounded GTK 4
+- 90 registered controls: 85 native GSettings controls and 5 GTK 4
   stylesheet controls. Controls are rendered from shared registry metadata so
   labels, groups, descriptions, choices, and pages stay consistent.
+- **Monitor** page with live CPU, memory, temperature, storage, network, and
+  battery readings. It replaces the Vitals top bar extension without a shell
+  extension or background service.
+- **Wallpaper Slideshow** on Customize: rotate images from a folder with a user
+  systemd timer. Turning the switch off removes the timer and restores the
+  previous wallpaper.
+- Keep-awake and power controls (dim on idle, screen blank delay, AC and battery
+  sleep timeouts and actions), lock screen image, opacity, placement, and name
+  controls, auto-maximize, draggable border width, always-show-log-out, and
+  translucent GTK 4 window backgrounds. These cover part of Caffeine, Just
+  Perfection, Blur my Shell, and the lock screen extensions without extensions.
 - **Customize** page for all macKali-style content in one place: traffic-light
-  window controls, pinned wallpapers, GTK themes, the Inter font, and the
-  macKali sound theme. Each item
+  window controls, pinned wallpapers, GTK themes (WhiteSur and MacTahoe),
+  WhiteSur and MacTahoe cursors, the Inter font, and the macKali sound theme.
+  Each item
   has one switch and one shared state, so an item is not repeated on other
   pages. Turning a switch off reverts only that item. Scent works fully with all
   switches off. Downloads start only when you turn a switch on. Every file uses
@@ -26,8 +38,11 @@ root. Downloads are optional and start only when you pick an item.
   reapplies them on resume. The ownership ledger is kept.
 - Manual **Check for Updates** on the Updates page with an optional desktop
   notification. Scent never checks for updates at startup.
-- Global header search across every capability page. Search results navigate
-  directly to the matching settings page and filter it to the match.
+- Global header search across every capability page. The ranked search engine
+  is ported from macKali Settings: it uses a prefix trie, typo-tolerant
+  Damerau-Levenshtein matching, and ordered subsequence matching. Search
+  results navigate directly to the matching settings page and filter it to
+  the match.
 - Live **Review Changes** dialog showing current values versus GNOME defaults.
 - In-session Undo for applied settings, preset and profile restores, resets, and
   managed CSS changes using pre-transaction resource snapshots.
@@ -88,9 +103,16 @@ root. Downloads are optional and start only when you pick an item.
 - Asset downloads are stored under Scent's asset folder, `~/.local/share/themes`,
   `~/.local/share/icons`, and `~/.local/share/fonts` for the matching categories.
   Each install is a Scent-managed file resource that can be removed, undone, or
-  reverted from first-touch backups. The macKali sound theme is a multi-file
-  asset: Scent downloads each of its pinned files, checks each SHA-256 hash,
-  and installs the theme to `~/.local/share/sounds`.
+  reverted from first-touch backups. Multi-file assets download each pinned
+  file and check each SHA-256 hash before install. The macKali sound theme
+  installs to `~/.local/share/sounds`. The WhiteSur cursor theme installs to
+  `~/.local/share/icons/WhiteSur-cursors`; its upstream symlink aliases are
+  installed as file copies, so Scent never creates symbolic links. The
+  MacTahoe Dark and Light GTK themes install to
+  `~/.local/share/themes/MacTahoe-Dark` and `MacTahoe-Light`. The MacTahoe and
+  MacTahoe Dark cursor themes install to
+  `~/.local/share/icons/MacTahoe-cursors` and `MacTahoe-dark-cursors`, also
+  with aliases stored as file copies.
 - Pausing Scent restores pre-Scent state without clearing the ownership ledger.
   Changes are blocked while paused; Resume reapplies the saved state.
 - Scent never installs GNOME Shell extensions, edits extension files, changes
@@ -225,12 +247,39 @@ version 3 only (`GPL-3.0-only`). See `LICENSE` for the full terms.
   `scent/core/registry.py` and grouped by `scent/core/capabilities.py`; it is
   not an arbitrary CSS editor or a general extension manager.
 - It does not install GNOME Shell extensions. Downloaded assets are limited to
-  the pinned catalog in `scent/core/catalog.py`: macKali wallpapers, WhiteSur GTK
-  themes, the Inter font, and the macKali sound theme.
+  the pinned catalog in `scent/core/catalog.py`: macKali wallpapers, WhiteSur
+  and MacTahoe GTK themes, WhiteSur and MacTahoe cursors, the Inter font, and
+  the macKali sound theme.
 - It does not include remote update feeds, a network catalog, or public signing
   keys, and it makes no outbound requests by default.
 - It does not use `org.gnome.Shell.Eval`, root access, GDM/login-screen
   customization, or compositor/shell-chrome features.
+
+## GNOME Shell Extension Replacements
+
+Scent replaces what native settings and GTK CSS can do without shell
+extensions. Some enabled extensions change GNOME Shell itself and cannot be
+replaced without a shell extension or a background process:
+
+| Extension | Scent replacement | Still needs the extension |
+| --- | --- | --- |
+| Caffeine | Screen blank toggle and delay, AC/battery sleep timeout and action, idle dim | Fullscreen and media auto-trigger, timer and quick toggle |
+| Vitals | Monitor page with live CPU, memory, temperature, storage, network, and battery | Top bar indicator |
+| Wallpaper Slideshow (azwallpaper) | Folder slideshow with user systemd timer and toggle | Bing daily downloads and quick settings entry |
+| Blur my Shell | Translucent GTK 4 window backgrounds | Shell panel, overview, dash, and lock screen blur |
+| Just Perfection | Auto-maximize, draggable border width, always-show-log-out, animations, hot corner, clock options | Top bar and quick settings visibility, panel size, menu layout |
+| Lockscreen Studio / Customize Clock on Lock Screen | Lock screen image, placement, opacity, user name; screen blank and lock delay | Lock screen clock style, text, blur, font size |
+| Dash to Dock | Dock favorites | Moving the dash out of the overview, autohide, click actions, hotkeys |
+| ArcMenu | None | Application menu in the top bar |
+| Hide Top Bar | None | Hiding the top bar |
+| Top Bar Organizer | None (stale entry, not installed) | Reordering top bar items |
+| Touchpad Gesture Customization | Native touchpad settings already in Input | Three- and four-finger gesture actions |
+| Clipboard Indicator | None | Clipboard history without a running process |
+| O-tiling | Edge tiling and tiling shortcuts already in Windows and Shortcuts | Automatic window tiling layouts |
+| lockscreen-extension@pratap.fastmail.fm | None (stale entry, not installed) | Lock screen clock |
+
+Scent never installs or edits GNOME Shell extensions. You can keep an
+extension on only for the items listed in the last column.
 - It cannot change settings whose GSettings schemas are absent from the running
   system; those controls remain visible but disabled with an explanatory reason.
 - Multi-user configuration deployment, remote sync, and telemetry are out of

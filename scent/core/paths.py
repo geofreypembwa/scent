@@ -49,6 +49,8 @@ class AppPaths:
     extensions_file: Path
     pause_file: Path
     updates_file: Path
+    slideshow_file: Path
+    systemd_user_dir: Path
 
     @classmethod
     def from_environment(cls) -> "AppPaths":
@@ -93,4 +95,6 @@ class AppPaths:
             extensions_file=state_dir / "extensions.json",
             pause_file=state_dir / "paused.json",
             updates_file=state_dir / "updates.json",
+            slideshow_file=state_dir / "wallpaper-slideshow.json",
+            systemd_user_dir=config_root / "systemd" / "user",
         )

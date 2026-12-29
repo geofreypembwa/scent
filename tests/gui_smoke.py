@@ -107,6 +107,7 @@ def run_fake_backend_smoke(root: Path) -> None:
         "background",
         "notifications",
         "shortcuts",
+        "monitor",
         "profiles",
         "recovery",
         "updates",
@@ -191,6 +192,16 @@ def run_fake_backend_smoke(root: Path) -> None:
     assert "theme-whitesur-dark" in customize._rows
     assert "font-inter" in customize._rows
     assert "sound-mackali" in customize._rows
+    assert "cursors-whitesur" in customize._rows
+    assert "theme-mactahoe-dark" in customize._rows
+    assert "theme-mactahoe-light" in customize._rows
+    assert "cursors-mactahoe" in customize._rows
+    assert "cursors-mactahoe-dark" in customize._rows
+    assert customize._slideshow_row is not None
+    assert customize._slideshow_folder is not None
+    assert customize._slideshow_interval is not None
+    assert window.stack.get_page(window.monitor_view).get_name() == "monitor"
+    assert window.monitor_view._rows["cpu"].get_subtitle()
     assert window.updates_view.update_row is not None
 
     pause = window.service.set_value("appearance.animations", False)
@@ -227,6 +238,12 @@ def run_fake_backend_smoke(root: Path) -> None:
     )
     assert not windows._rows["windows.double_click"][1].get_visible()
     assert windows._rows["windows.focus_mode"][1].get_visible()
+    window.search_entry.set_text("fcus mde")
+    pump(0.3)
+    assert any(
+        control.id == "windows.focus_mode"
+        for _page, control in window.search_view._matches
+    )
     window.open_search_page("windows")
     pump()
     assert window.stack.get_visible_child_name() == "windows"
@@ -334,7 +351,7 @@ def run_real_backend_smoke(root: Path) -> None:
     window.present()
     pump(0.15)
     assert window.sidebar.get_stack() is window.stack
-    assert window.stack.get_pages().get_n_items() == 14
+    assert window.stack.get_pages().get_n_items() == 15
     available = sum(
         1
         for control_id in (

@@ -72,7 +72,9 @@ from scent.core.layout import (
     window_button_state,
 )
 from scent.core.ledger import CSS_RESOURCE_ID, LedgerRecord, parse_target
+from scent.core.monitor import collect as collect_monitor, format_bytes
 from scent.core.paths import AppPaths
+from scent.core.slideshow import SlideshowManager, pick_next
 from scent.core.profiles import PROFILE_FORMAT, PROFILE_VERSION, ProfileManager
 from scent.core.providers import (
     CSS_RESOURCE_ID as PROVIDER_CSS_RESOURCE_ID,
@@ -91,6 +93,12 @@ from scent.core.registry import (
     SETTING_CONTROLS,
     choice_options,
     list_presets,
+)
+from scent.core.search import (
+    SearchIndex,
+    damerau_levenshtein,
+    is_subsequence,
+    tokenize,
 )
 from scent.core.service import ControlService
 from scent.core.storage import atomic_write_json
@@ -1829,6 +1837,14 @@ class AssetStoreTests(IsolatedServiceTestCase):
                     size=len(data),
                 )
                 for name, data in files.items()
+            )
+            + (
+                AssetFile(
+                    path="alias.theme",
+                    url="https://example.test/sound/index.theme",
+                    sha256=_sha(files["index.theme"]),
+                    size=len(files["index.theme"]),
+                ),
             ),
         )
 
@@ -1851,6 +1867,9 @@ class AssetStoreTests(IsolatedServiceTestCase):
             self.assertEqual(
                 (installed / "stereo" / "bell.wav").read_bytes(),
                 files["stereo/bell.wav"],
+            )
+            self.assertEqual(
+                (installed / "alias.theme").read_bytes(), files["index.theme"]
             )
             self.assertEqual(
                 self.service.get_value("system.sound_theme"), "TestSound"
@@ -1885,6 +1904,82 @@ class AssetStoreTests(IsolatedServiceTestCase):
         paths = {item.path for item in entry.files}
         self.assertIn("index.theme", paths)
         self.assertIn("stereo/bell.wav", paths)
+
+    def test_cursor_theme_asset_is_registered(self):
+        entry = real_get_asset("cursors-whitesur")
+        self.assertEqual(entry.kind, "files")
+        self.assertEqual(entry.root, "icons")
+        self.assertEqual(entry.target, "WhiteSur-cursors")
+        self.assertEqual(
+            entry.activate, {"appearance.cursor_theme": "WhiteSur-cursors"}
+        )
+        items = {item.path: item for item in entry.files}
+        self.assertEqual(len(items), len(entry.files))
+        self.assertIn("index.theme", items)
+        self.assertIn("cursors/default", items)
+        self.assertEqual(
+            items["cursors/arrow"].url, items["cursors/default"].url
+        )
+        self.assertEqual(
+            items["cursors/arrow"].sha256, items["cursors/default"].sha256
+        )
+        self.assertTrue(
+            all(len(item.sha256) == 64 for item in entry.files)
+        )
+        self.assertEqual(
+            entry.size, sum(item.size for item in entry.files)
+        )
+
+    def test_mactahoe_theme_assets_are_registered(self):
+        dark = real_get_asset("theme-mactahoe-dark")
+        light = real_get_asset("theme-mactahoe-light")
+        self.assertEqual(dark.kind, "tar.xz")
+        self.assertEqual(dark.root, "themes")
+        self.assertEqual(dark.target, "MacTahoe-Dark")
+        self.assertEqual(dark.activate, {"appearance.gtk_theme": "MacTahoe-Dark"})
+        self.assertEqual(light.target, "MacTahoe-Light")
+        self.assertEqual(len(dark.sha256), 64)
+        self.assertEqual(len(light.sha256), 64)
+        self.assertNotEqual(dark.sha256, light.sha256)
+        self.assertTrue(dark.url.startswith("https://"))
+        self.assertTrue(light.url.startswith("https://"))
+
+    def test_mactahoe_cursor_assets_are_registered(self):
+        for asset_id, target in (
+            ("cursors-mactahoe", "MacTahoe-cursors"),
+            ("cursors-mactahoe-dark", "MacTahoe-dark-cursors"),
+        ):
+            entry = real_get_asset(asset_id)
+            self.assertEqual(entry.kind, "files")
+            self.assertEqual(entry.root, "icons")
+            self.assertEqual(entry.target, target)
+            self.assertEqual(
+                entry.activate, {"appearance.cursor_theme": target}
+            )
+            items = {item.path: item for item in entry.files}
+            self.assertEqual(len(items), len(entry.files))
+            self.assertIn("index.theme", items)
+            self.assertIn("cursors/default", items)
+            self.assertTrue(
+                all(len(item.sha256) == 64 for item in entry.files)
+            )
+            self.assertEqual(
+                entry.size, sum(item.size for item in entry.files)
+            )
+
+    def test_asset_catalog_ids_and_urls_are_unique(self):
+        from scent.core.catalog import CATALOG
+
+        ids = [entry.id for entry in CATALOG]
+        self.assertEqual(len(ids), len(set(ids)))
+        for entry in CATALOG:
+            if entry.kind == "files":
+                self.assertTrue(entry.files)
+                for item in entry.files:
+                    self.assertTrue(item.url.startswith("https://"))
+            else:
+                self.assertTrue(entry.url.startswith("https://"))
+                self.assertEqual(len(entry.sha256), 64)
 
     def test_extension_asset_on_off_reverts_only_itself(self):
         entry, data = _test_entry()
@@ -1933,6 +2028,98 @@ class AssetStoreTests(IsolatedServiceTestCase):
         self.assertIn("traffic_lights", CSS_SNIPPETS)
         manager.set_enabled("traffic-lights", False)
         self.assertFalse(self.service.get_css_values()["appearance.traffic_lights"])
+
+
+class SearchEngineTests(unittest.TestCase):
+    def setUp(self):
+        self.index = SearchIndex()
+        self.index.add(
+            "island",
+            "Dynamic Island",
+            page="Dynamic Island",
+            group="Dynamic Island",
+            keywords=("notch", "pill", "status"),
+        )
+        self.index.add(
+            "widgets",
+            "Desktop Widgets",
+            page="Widgets",
+            group="Desktop Widgets",
+            keywords=("clock", "weather", "calendar"),
+        )
+        self.index.add(
+            "glass",
+            "Glass notifications",
+            page="Menu Bar",
+            group="Control Center",
+            keywords=("blur", "banner", "popup"),
+        )
+        self.index.add(
+            "traffic",
+            "Traffic lights",
+            page="Appearance",
+            group="Look",
+            keywords=("window buttons", "red yellow green"),
+        )
+        self.index.add(
+            "dock",
+            "Magnify on hover",
+            page="Dock",
+            group="Dock",
+            keywords=("zoom", "scale", "glidedock"),
+        )
+        self.index.add(
+            "keyboard",
+            "Super as Command",
+            page="Keyboard",
+            group="Keyboard Shortcuts",
+            keywords=("cmd", "command", "keyd"),
+        )
+        self.index.add(
+            "general",
+            "macKali",
+            page="General",
+            group="macKali",
+            keywords=("pause", "disable", "turn off", "toggle"),
+        )
+
+    def test_tokenize(self):
+        self.assertEqual(tokenize("Focus Mode"), ["focus", "mode"])
+        self.assertEqual(tokenize("  pads-on-tap  "), ["pads", "on", "tap"])
+        self.assertEqual(tokenize("!!!"), [])
+
+    def test_exact_and_prefix_ranking(self):
+        hits = self.index.search("isl")
+        self.assertTrue(hits)
+        self.assertEqual(hits[0].title, "Dynamic Island")
+
+    def test_multi_token_ranks_best_match_first(self):
+        hits = self.index.search("glass notif")
+        self.assertTrue(hits)
+        self.assertEqual(hits[0].title, "Glass notifications")
+
+    def test_damerau_levenshtein(self):
+        self.assertEqual(damerau_levenshtein("islnad", "island"), 1)
+        self.assertEqual(damerau_levenshtein("widgte", "widget"), 1)
+        self.assertEqual(damerau_levenshtein("", "abc"), 3)
+        self.assertEqual(damerau_levenshtein("abc", ""), 3)
+        self.assertTrue(is_subsequence("dck", "dock"))
+        self.assertFalse(is_subsequence("dkc", "dock"))
+
+    def test_typo_tolerance(self):
+        self.assertEqual(self.index.search("islnad")[0].title, "Dynamic Island")
+        self.assertEqual(self.index.search("widgte")[0].title, "Desktop Widgets")
+        self.assertEqual(self.index.search("traffc")[0].title, "Traffic lights")
+        self.assertEqual(self.index.search("keyborad")[0].title, "Super as Command")
+
+    def test_alias_and_subsequence(self):
+        self.assertEqual(self.index.search("pause")[0].title, "macKali")
+        self.assertEqual(self.index.search("cmd")[0].title, "Super as Command")
+        self.assertTrue(any(hit.title == "Magnify on hover" for hit in self.index.search("dck")))
+        self.assertEqual(self.index.search("   "), [])
+
+    def test_unknown_query_returns_nothing(self):
+        self.assertEqual(self.index.search("zzzzqqqq"), [])
 
 
 class PauseResumeTests(IsolatedServiceTestCase):
@@ -2081,6 +2268,140 @@ class UpdateTests(unittest.TestCase):
             )
             with self.assertRaises(AssetError):
                 broken.check()
+
+
+class ExtensionReplacementTests(unittest.TestCase):
+    def test_caffeine_and_lock_screen_controls_are_registered(self):
+        expected = {
+            "system.idle_dim",
+            "system.sleep_ac_timeout",
+            "system.sleep_battery_timeout",
+            "system.sleep_ac_type",
+            "system.sleep_battery_type",
+            "background.screen_blank",
+            "background.screen_blank_delay",
+            "background.lock_picture_uri",
+            "background.lock_picture_options",
+            "background.lock_picture_opacity",
+            "background.lock_show_full_name",
+            "system.always_show_log_out",
+            "windows.auto_maximize",
+            "windows.draggable_border_width",
+            "appearance.translucent_windows",
+        }
+        for control_id in expected:
+            self.assertIn(control_id, CONTROLS)
+        self.assertTrue(CONTROLS["appearance.translucent_windows"].is_css)
+
+    def test_monitor_collects_live_stats(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            proc = root / "proc"
+            sys_dir = root / "sys"
+            (proc / "net").mkdir(parents=True)
+            (proc / "stat").write_text(
+                "cpu  100 0 100 800 0 0 0 0 0 0\n",
+                encoding="utf-8",
+            )
+            (proc / "meminfo").write_text(
+                "MemTotal: 1000 kB\nMemAvailable: 400 kB\n",
+                encoding="utf-8",
+            )
+            (proc / "net" / "dev").write_text(
+                "Inter-| Receive | Transmit\n"
+                " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+                "  lo: 999 0 0 0 0 0 0 0 999 0 0 0 0 0 0 0\n"
+                " eth0: 1000 0 0 0 0 0 0 0 2000 0 0 0 0 0 0 0\n",
+                encoding="utf-8",
+            )
+            thermal = sys_dir / "class" / "thermal" / "thermal_zone0"
+            thermal.mkdir(parents=True)
+            (thermal / "temp").write_text("45000\n", encoding="utf-8")
+            battery = sys_dir / "class" / "power_supply" / "BAT0"
+            battery.mkdir(parents=True)
+            (battery / "capacity").write_text("75\n", encoding="utf-8")
+            (battery / "status").write_text("Discharging\n", encoding="utf-8")
+
+            stats, snapshot = collect_monitor(
+                proc_root=proc, sys_root=sys_dir, storage_path=str(root)
+            )
+            self.assertEqual(round(stats.cpu_percent or 0), 20)
+            self.assertEqual(stats.memory_used, 600 * 1024)
+            self.assertEqual(stats.memory_total, 1000 * 1024)
+            self.assertEqual(stats.temperature_c, 45.0)
+            self.assertEqual(stats.battery_percent, 75)
+            self.assertEqual(stats.battery_status, "Discharging")
+            self.assertIsNotNone(stats.storage_total)
+            self.assertEqual(snapshot.network_rx_bytes, 1000)
+
+            (proc / "stat").write_text(
+                "cpu  150 0 150 900 0 0 0 0 0 0\n", encoding="utf-8"
+            )
+            (proc / "net" / "dev").write_text(
+                "Inter-| Receive | Transmit\n"
+                " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+                " eth0: 3000 0 0 0 0 0 0 0 4000 0 0 0 0 0 0 0\n",
+                encoding="utf-8",
+            )
+            stats2, _snapshot2 = collect_monitor(
+                snapshot, proc_root=proc, sys_root=sys_dir, storage_path=str(root)
+            )
+            self.assertEqual(round(stats2.cpu_percent or 0), 50)
+            self.assertEqual(format_bytes(600 * 1024), "600.0 KB")
+
+    def test_slideshow_enable_advance_and_disable_restores_wallpaper(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            env = {
+                "HOME": str(root / "home"),
+                "SCENT_GTK4_CSS_PATH": str(root / "gtk.css"),
+                "SCENT_PROFILES_DIR": str(root / "profiles"),
+                "XDG_CONFIG_HOME": str(root / "config"),
+                "XDG_DATA_HOME": str(root / "data"),
+                "XDG_STATE_HOME": str(root / "state"),
+            }
+            with mock.patch.dict(os.environ, env, clear=True):
+                paths = AppPaths.from_environment()
+            folder = root / "walls"
+            folder.mkdir()
+            (folder / "a.jpg").write_bytes(b"a")
+            (folder / "b.png").write_bytes(b"b")
+            runner_calls: list[tuple[str, ...]] = []
+            applied: list[str] = []
+            manager = SlideshowManager(
+                paths,
+                runner=lambda args: runner_calls.append(tuple(args)) or True,
+                apply_uri=applied.append,
+            )
+            with mock.patch(
+                "scent.core.slideshow._current_background_uris",
+                return_value=("file:///old.jpg", "file:///old-dark.jpg"),
+            ):
+                manager.enable(str(folder), 15)
+            self.assertTrue(manager.is_enabled())
+            self.assertTrue((paths.systemd_user_dir / "scent-wallpaper.timer").exists())
+            self.assertIn("15min", (paths.systemd_user_dir / "scent-wallpaper.timer").read_text())
+            self.assertTrue(any("enable" in call for call in runner_calls))
+            self.assertEqual(len(applied), 1)
+            self.assertTrue(applied[0].endswith(("a.jpg", "b.png")))
+
+            chosen = pick_next(folder, current_name="a.jpg")
+            self.assertIsNotNone(chosen)
+            self.assertEqual(chosen.name, "b.png")
+            self.assertEqual(len([p for p in folder.iterdir() if p.suffix in {".jpg", ".png"}]), 2)
+
+            config = manager.load()
+            self.assertEqual(config.previous_picture_uri, "file:///old.jpg")
+            self.assertEqual(config.interval_minutes, 15)
+
+            manager.disable()
+            self.assertFalse(manager.is_enabled())
+            self.assertFalse((paths.systemd_user_dir / "scent-wallpaper.timer").exists())
+            self.assertFalse((paths.systemd_user_dir / "scent-wallpaper.service").exists())
+            self.assertEqual(applied[-1], "file:///old.jpg")
+
+            with self.assertRaises(ValidationError):
+                manager.enable(str(root / "missing"), 10)
 
 
 if __name__ == "__main__":

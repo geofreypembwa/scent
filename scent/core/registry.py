@@ -17,7 +17,9 @@ from scent.core.gsettings import (
     SCHEMA_MOUSE,
     SCHEMA_MUTTER,
     SCHEMA_NOTIFICATIONS,
+    SCHEMA_POWER,
     SCHEMA_SCREENSAVER,
+    SCHEMA_SESSION,
     SCHEMA_SHELL,
     SCHEMA_SOUND,
     SCHEMA_TOUCHPAD,
@@ -57,6 +59,13 @@ window.csd {
 }
 """
 
+CSS_TRANSLUCENT_WINDOWS = """
+window.background,
+window.csd {
+    background-color: alpha(@window_bg_color, 0.88);
+}
+"""
+
 
 def _load_traffic_lights_css() -> str:
     path = Path(__file__).resolve().parent.parent / "data" / "traffic-lights-gtk4.css"
@@ -70,6 +79,7 @@ CSS_SNIPPETS = {
     "subtle_borders": CSS_SUBTLE_BORDERS,
     "compact_headers": CSS_COMPACT_HEADERS,
     "traffic_lights": CSS_TRAFFIC_LIGHTS,
+    "translucent_windows": CSS_TRANSLUCENT_WINDOWS,
 }
 
 CHOICE_OPTIONS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -137,6 +147,33 @@ CHOICE_OPTIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("solid", "Solid"),
         ("vertical", "Vertical Gradient"),
         ("horizontal", "Horizontal Gradient"),
+    ),
+    "background.lock_picture_options": (
+        ("none", "No Picture"),
+        ("wallpaper", "Tiled Wallpaper"),
+        ("centered", "Centered"),
+        ("scaled", "Scaled"),
+        ("stretched", "Stretched"),
+        ("zoom", "Zoom"),
+        ("spanned", "Spanned"),
+    ),
+    "system.sleep_ac_type": (
+        ("nothing", "Do Nothing"),
+        ("blank", "Blank Screen"),
+        ("suspend", "Suspend"),
+        ("hibernate", "Hibernate"),
+        ("shutdown", "Shut Down"),
+        ("interactive", "Ask Me"),
+        ("logout", "Log Out"),
+    ),
+    "system.sleep_battery_type": (
+        ("nothing", "Do Nothing"),
+        ("blank", "Blank Screen"),
+        ("suspend", "Suspend"),
+        ("hibernate", "Hibernate"),
+        ("shutdown", "Shut Down"),
+        ("interactive", "Ask Me"),
+        ("logout", "Log Out"),
     ),
 }
 
@@ -525,6 +562,72 @@ SETTING_CONTROLS: tuple[ControlDefinition, ...] = (
         group="Overview",
     ),
     _setting_control(
+        "windows.auto_maximize",
+        "Maximize New Windows",
+        "Maximize new windows automatically when they fit on the screen.",
+        SCHEMA_MUTTER,
+        "auto-maximize",
+        group="Window Behavior",
+        category="windows",
+    ),
+    _setting_control(
+        "windows.draggable_border_width",
+        "Draggable Border Width",
+        "Width in pixels of the invisible border around windows that can be dragged.",
+        SCHEMA_MUTTER,
+        "draggable-border-width",
+        group="Window Behavior",
+        category="windows",
+    ),
+    _setting_control(
+        "system.always_show_log_out",
+        "Always Show Log Out",
+        "Always show the Log Out item in the system menu.",
+        SCHEMA_SHELL,
+        "always-show-log-out",
+        group="Shell Menu",
+    ),
+    _setting_control(
+        "system.idle_dim",
+        "Dim Screen on Idle",
+        "Dim the screen after a period of inactivity.",
+        SCHEMA_POWER,
+        "idle-dim",
+        group="Power",
+    ),
+    _setting_control(
+        "system.sleep_ac_timeout",
+        "Sleep on AC After",
+        "Seconds on AC power before the computer sleeps. 0 disables automatic sleep.",
+        SCHEMA_POWER,
+        "sleep-inactive-ac-timeout",
+        group="Power",
+    ),
+    _setting_control(
+        "system.sleep_battery_timeout",
+        "Sleep on Battery After",
+        "Seconds on battery power before the computer sleeps. 0 disables automatic sleep.",
+        SCHEMA_POWER,
+        "sleep-inactive-battery-timeout",
+        group="Power",
+    ),
+    _setting_control(
+        "system.sleep_ac_type",
+        "Action on AC Idle",
+        "Action to take when the AC idle timeout is reached.",
+        SCHEMA_POWER,
+        "sleep-inactive-ac-type",
+        group="Power",
+    ),
+    _setting_control(
+        "system.sleep_battery_type",
+        "Action on Battery Idle",
+        "Action to take when the battery idle timeout is reached.",
+        SCHEMA_POWER,
+        "sleep-inactive-battery-type",
+        group="Power",
+    ),
+    _setting_control(
         "system.favorite_apps",
         "Dock Favorites",
         "Applications pinned to the native GNOME dash.",
@@ -716,6 +819,55 @@ SETTING_CONTROLS: tuple[ControlDefinition, ...] = (
         group="Lock Screen",
     ),
     _setting_control(
+        "background.screen_blank",
+        "Blank Screen on Idle",
+        "Turn the screen off after the idle delay. Off keeps the screen on.",
+        SCHEMA_SCREENSAVER,
+        "idle-activation-enabled",
+        group="Lock Screen",
+    ),
+    _setting_control(
+        "background.screen_blank_delay",
+        "Screen Blank Delay",
+        "Seconds of inactivity before the screen goes blank. 0 keeps the screen on.",
+        SCHEMA_SESSION,
+        "idle-delay",
+        group="Lock Screen",
+    ),
+    _setting_control(
+        "background.lock_picture_uri",
+        "Lock Screen Image",
+        "Path or URI of the background image shown on the lock screen.",
+        SCHEMA_SCREENSAVER,
+        "picture-uri",
+        group="Lock Screen",
+        ui_kind="path",
+    ),
+    _setting_control(
+        "background.lock_picture_options",
+        "Lock Screen Placement",
+        "How the lock screen image fits the display.",
+        SCHEMA_SCREENSAVER,
+        "picture-options",
+        group="Lock Screen",
+    ),
+    _setting_control(
+        "background.lock_picture_opacity",
+        "Lock Screen Image Opacity",
+        "Opacity of the lock screen background image.",
+        SCHEMA_SCREENSAVER,
+        "picture-opacity",
+        group="Lock Screen",
+    ),
+    _setting_control(
+        "background.lock_show_full_name",
+        "Show User Name on Lock Screen",
+        "Show the account full name on the lock screen.",
+        SCHEMA_SCREENSAVER,
+        "show-full-name-in-top-bar",
+        group="Lock Screen",
+    ),
+    _setting_control(
         "notifications.show_banners",
         "Show Notification Banners",
         "Show notification banners when applications send alerts.",
@@ -834,6 +986,13 @@ CSS_CONTROLS: tuple[ControlDefinition, ...] = (
         "traffic_lights",
         group="Window Styling",
         category="customize",
+    ),
+    _css_control(
+        "appearance.translucent_windows",
+        "Translucent Windows",
+        "Make GTK 4 window backgrounds slightly transparent. Blur behind GNOME Shell panels needs a shell extension.",
+        "translucent_windows",
+        group="Window Styling",
     ),
 )
 

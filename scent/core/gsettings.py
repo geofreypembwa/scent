@@ -32,6 +32,8 @@ SCHEMA_CALENDAR = "org.gnome.desktop.calendar"
 SCHEMA_DATETIME = "org.gnome.desktop.datetime"
 SCHEMA_NOTIFICATIONS = "org.gnome.desktop.notifications"
 SCHEMA_SOUND = "org.gnome.desktop.sound"
+SCHEMA_SESSION = "org.gnome.desktop.session"
+SCHEMA_POWER = "org.gnome.settings-daemon.plugins.power"
 
 SUPPORTED_TYPES = (
     "b",

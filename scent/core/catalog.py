@@ -3,9 +3,9 @@
 Every entry has a fixed HTTPS URL and a SHA-256 digest. Scent refuses an
 asset when the downloaded bytes do not match the digest.
 
-Wallpapers, GTK themes and the Inter font are pinned to files from macKali
-and Google Fonts at fixed commits. They are downloaded only when the user
-turns the matching switch on.
+Wallpapers, GTK themes, cursors and the Inter font are pinned to files from
+macKali and Google Fonts at fixed commits. They are downloaded only when the
+user turns the matching switch on.
 """
 
 from __future__ import annotations
@@ -13,9 +13,24 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Mapping, Optional
 
+from scent.core.catalog_cursors import _MACKALI_CURSORS
+from scent.core.catalog_mactahoe import (
+    _MACTAHOE_CURSORS,
+    _MACTAHOE_DARK_CURSORS,
+)
 from scent.core.errors import AssetError
 
 MACKALI_COMMIT = "21f7b48804fa9a600fc6c6b9709a3ac2c7626817"
+MACTAHOE_GTK_COMMIT = "0aa2a2ba1e07277a49dae9a3b90881c899d2afbe"
+MACTAHOE_ICON_COMMIT = "839848b9a8a38a92a6936e30c4abe35cc6f2546d"
+MACTAHOE_GTK_RAW = (
+    "https://raw.githubusercontent.com/vinceliuice/MacTahoe-gtk-theme/"
+    f"{MACTAHOE_GTK_COMMIT}/release"
+)
+MACTAHOE_ICON_RAW = (
+    "https://raw.githubusercontent.com/vinceliuice/MacTahoe-icon-theme/"
+    f"{MACTAHOE_ICON_COMMIT}/cursors"
+)
 MACKALI_RAW = (
     f"https://raw.githubusercontent.com/realmadede/macKali/{MACKALI_COMMIT}"
 )
@@ -305,7 +320,107 @@ _MACKALI_SOUND_FILES: tuple[AssetFile, ...] = (
     ),
 )
 
+def _mackali_cursor_files() -> tuple[AssetFile, ...]:
+    return tuple(
+        AssetFile(
+            path=path,
+            url=f"{MACKALI_RAW}/themes/cursors/dist/{source}",
+            sha256=sha256,
+            size=size,
+        )
+        for path, source, sha256, size in _MACKALI_CURSORS
+    )
+
+
+_MACKALI_CURSOR_FILES = _mackali_cursor_files()
+
+
+def _mactahoe_cursor_files(
+    items: tuple[tuple[str, str, str, int], ...], prefix: str
+) -> tuple[AssetFile, ...]:
+    return tuple(
+        AssetFile(
+            path=path,
+            url=f"{MACTAHOE_ICON_RAW}/{prefix}/{source}",
+            sha256=sha256,
+            size=size,
+        )
+        for path, source, sha256, size in items
+    )
+
+
+_MACTAHOE_CURSOR_FILES = _mactahoe_cursor_files(_MACTAHOE_CURSORS, "dist")
+_MACTAHOE_DARK_CURSOR_FILES = _mactahoe_cursor_files(
+    _MACTAHOE_DARK_CURSORS, "dist-dark"
+)
+
 CATALOG = CATALOG + (
+    AssetEntry(
+        id="theme-mactahoe-dark",
+        name="MacTahoe Dark GTK Theme",
+        description=(
+            "macKali's default dark macOS-style GTK 3 and GTK 4 theme."
+        ),
+        category="theme",
+        kind="tar.xz",
+        url=f"{MACTAHOE_GTK_RAW}/MacTahoe-Dark.tar.xz",
+        sha256="08e816e5352247955d1cfa64b44af0aeee77cfbc52b52b4f4d4becf650cf5e15",
+        root="themes",
+        target="MacTahoe-Dark",
+        activate={"appearance.gtk_theme": "MacTahoe-Dark"},
+        license="MIT (MacTahoe GTK, macKali)",
+        size=214984,
+    ),
+    AssetEntry(
+        id="theme-mactahoe-light",
+        name="MacTahoe Light GTK Theme",
+        description=(
+            "macKali's default light macOS-style GTK 3 and GTK 4 theme."
+        ),
+        category="theme",
+        kind="tar.xz",
+        url=f"{MACTAHOE_GTK_RAW}/MacTahoe-Light.tar.xz",
+        sha256="cfbc592771b487e51375f28d4a3d25cb94d3abaaaece57d6b371d8186d308991",
+        root="themes",
+        target="MacTahoe-Light",
+        activate={"appearance.gtk_theme": "MacTahoe-Light"},
+        license="MIT (MacTahoe GTK, macKali)",
+        size=222956,
+    ),
+    AssetEntry(
+        id="cursors-mactahoe",
+        name="MacTahoe Cursors",
+        description=(
+            "macKali's default macOS-style light pointer cursors."
+        ),
+        category="cursors",
+        kind="files",
+        url="",
+        sha256="",
+        root="icons",
+        target="MacTahoe-cursors",
+        activate={"appearance.cursor_theme": "MacTahoe-cursors"},
+        license="GPL-3.0 (MacTahoe Cursors, macKali)",
+        size=sum(item.size for item in _MACTAHOE_CURSOR_FILES),
+        files=_MACTAHOE_CURSOR_FILES,
+    ),
+    AssetEntry(
+        id="cursors-mactahoe-dark",
+        name="MacTahoe Dark Cursors",
+        description=(
+            "macKali's default macOS-style dark pointer cursors."
+        ),
+        category="cursors",
+        kind="files",
+        url="",
+        sha256="",
+        root="icons",
+        target="MacTahoe-dark-cursors",
+        activate={"appearance.cursor_theme": "MacTahoe-dark-cursors"},
+        license="GPL-3.0 (MacTahoe Cursors, macKali)",
+        size=sum(item.size for item in _MACTAHOE_DARK_CURSOR_FILES),
+        files=_MACTAHOE_DARK_CURSOR_FILES,
+    ),
     AssetEntry(
         id="sound-mackali",
         name="macKali Sound Theme",
@@ -323,6 +438,23 @@ CATALOG = CATALOG + (
         license="GPL-3.0 (macKali)",
         size=sum(item.size for item in _MACKALI_SOUND_FILES),
         files=_MACKALI_SOUND_FILES,
+    ),
+    AssetEntry(
+        id="cursors-whitesur",
+        name="WhiteSur Cursors",
+        description=(
+            "macOS-style pointer cursors from macKali with HiDPI sizes."
+        ),
+        category="cursors",
+        kind="files",
+        url="",
+        sha256="",
+        root="icons",
+        target="WhiteSur-cursors",
+        activate={"appearance.cursor_theme": "WhiteSur-cursors"},
+        license="GPL-3.0 (WhiteSur Cursors, macKali)",
+        size=sum(item.size for item in _MACKALI_CURSOR_FILES),
+        files=_MACKALI_CURSOR_FILES,
     ),
 )
 

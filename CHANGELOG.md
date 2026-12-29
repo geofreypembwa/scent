@@ -6,6 +6,29 @@ All notable changes to Scent are documented in this file.
 
 ### Added
 
+- Added extension-free replacements for the enabled GNOME Shell extensions:
+  power and keep-awake controls (Caffeine), screen blank and lock screen image
+  controls (Lockscreen Studio and Customize Clock on Lock Screen), translucent
+  GTK 4 windows (Blur my Shell app blur), a live Monitor page with CPU, memory,
+  temperature, storage, network, and battery readings (Vitals), and a folder
+  wallpaper slideshow that uses a user systemd timer (Wallpaper Slideshow).
+- Added stock equivalents for Just Perfection items: auto-maximize, draggable
+  border width, always-show-log-out, and GSettings power/idle controls.
+- Documented which enabled extensions cannot be replaced without shell
+  extensions: top bar hiding and layout, dock, app menu, shell blur, lock
+  screen clock styling, touchpad gestures, clipboard history, and auto-tiling.
+- Added the pinned MacTahoe Dark and Light GTK themes and the MacTahoe and
+  MacTahoe Dark cursor themes to Customize. These are macKali's default
+  appearance assets. Each file uses a fixed URL and a SHA-256 hash; cursor
+  symlink aliases are stored as file copies.
+- Added a ranked fuzzy search engine ported from macKali Settings: a prefix
+  trie for candidate lookup, Damerau-Levenshtein edit distance for typos, and
+  ordered subsequence matching for abbreviations. Global search and page
+  filtering now use it.
+- Added the pinned WhiteSur Cursors theme to Customize. It installs its
+  250 pinned files to `~/.local/share/icons/WhiteSur-cursors`, stores upstream
+  symlink aliases as verified file copies, and selects the cursor theme with
+  the `appearance.cursor_theme` control.
 - Added the pinned macKali Sound Theme to Customize. It is a multi-file asset:
   Scent downloads each file, checks each SHA-256 hash, installs the theme to
   `~/.local/share/sounds`, and selects it with the new Sound Theme control.
@@ -49,6 +72,8 @@ All notable changes to Scent are documented in this file.
 
 ### Changed
 
+- Multi-file assets now download each unique source file once, in parallel, and
+  copy shared sources to symlink aliases.
 - File-backed assets now create missing destination folders before install, so
   themes, fonts, and sounds install on a clean user account.
 - Regrouped the sidebar by user task: merged the Appearance Store and Extensions

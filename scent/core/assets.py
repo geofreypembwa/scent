@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
@@ -110,12 +111,25 @@ class AssetManager:
             if not entry.files:
                 raise AssetError(f"Asset {entry.id} has no files")
             staging.mkdir(mode=0o700)
+            groups: dict[tuple[str, str], list[Path]] = {}
             for item in entry.files:
                 relative = validate_relative_path(item.path)
-                destination = staging / relative
-                fetched = self._fetch(item.url, destination, item.sha256)
-                if fetched != destination:
-                    shutil.copyfile(fetched, destination)
+                key = (item.url, item.sha256)
+                groups.setdefault(key, []).append(staging / relative)
+
+            def fetch_group(
+                group: tuple[tuple[str, str], list[Path]],
+            ) -> None:
+                (url, sha256), paths = group
+                fetched = self._fetch(url, paths[0], sha256)
+                for extra in paths[1:]:
+                    extra.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    shutil.copyfile(fetched, extra)
+
+            items = list(groups.items())
+            with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+                for _ in pool.map(fetch_group, items):
+                    pass
             return staging
         downloads = work / "download"
         downloads.mkdir(mode=0o700, parents=True, exist_ok=True)

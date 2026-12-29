@@ -14,6 +14,7 @@ from scent.core.capabilities import (
 )
 from scent.core.layout import build_button_layout, window_button_state
 from scent.core.registry import CONTROLS, choice_options
+from scent.core.search import SearchIndex
 from scent.core.service import ControlService
 from scent.views.common import (
     apply_availability,
@@ -63,6 +64,7 @@ class CapabilityPage(Adw.PreferencesPage):
         self.set_icon_name(page.icon_name)
 
         self._build_page()
+        self._search = self._build_search_index()
         self.reload()
 
     def _build_page(self) -> None:
@@ -340,6 +342,18 @@ class CapabilityPage(Adw.PreferencesPage):
             self._updating = False
         self._apply_filter()
 
+    def _build_search_index(self) -> SearchIndex:
+        index = SearchIndex()
+        for control, _widget, _group, _state in self._rows.values():
+            index.add(
+                control.id,
+                control.label,
+                page=self.page.title,
+                group=control.group,
+                keywords=(control.description, control.id),
+            )
+        return index
+
     def filter(self, query: str) -> list[ControlDefinition]:
         self._query = query.strip().lower()
         return self._apply_filter()
@@ -347,14 +361,11 @@ class CapabilityPage(Adw.PreferencesPage):
     def _apply_filter(self) -> list[ControlDefinition]:
         matches: list[ControlDefinition] = []
         group_visibility: dict[str, bool] = {}
+        matched_ids = {
+            hit.id for hit in self._search.search(self._query)
+        } if self._query else None
         for control, widget, group, _state in self._rows.values():
-            terms = (
-                self._query in control.label.lower()
-                or self._query in control.description.lower()
-                or self._query in control.group.lower()
-                or self._query in self.page.title.lower()
-            )
-            visible = not self._query or terms
+            visible = matched_ids is None or control.id in matched_ids
             widget.set_visible(visible)
             group_visibility[control.group] = group_visibility.get(control.group, False) or visible
             if visible:
@@ -375,6 +386,20 @@ class SearchView(Adw.PreferencesPage):
         self.add(self._group)
         self._rows: list[Gtk.Widget] = []
         self._matches: list[tuple[PageDefinition, ControlDefinition]] = []
+        self._index = SearchIndex()
+        self._by_id: dict[str, tuple[PageDefinition, ControlDefinition]] = {}
+        for page in CAPABILITY_PAGES:
+            for control in CONTROLS.values():
+                if control.category != page.id:
+                    continue
+                self._by_id[control.id] = (page, control)
+                self._index.add(
+                    control.id,
+                    control.label,
+                    page=page.title,
+                    group=control.group,
+                    keywords=(control.description, control.id),
+                )
 
     def set_query(self, query: str) -> None:
         for row in self._rows:
@@ -382,28 +407,19 @@ class SearchView(Adw.PreferencesPage):
         self._rows.clear()
         self._matches.clear()
 
-        needle = query.strip().lower()
-        if not needle:
+        if not query.strip():
             return
-        for page in CAPABILITY_PAGES:
-            for control in CONTROLS.values():
-                if control.category != page.id:
-                    continue
-                if not (
-                    needle in control.label.lower()
-                    or needle in control.description.lower()
-                    or needle in page.title.lower()
-                ):
-                    continue
-                self._matches.append((page, control))
-                row = Adw.ActionRow()
-                row.set_title(control.label)
-                row.set_subtitle(f"{page.title}  {control.group}")
-                row.set_activatable(True)
-                row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
-                row.connect("activated", self._on_activated, page.id)
-                self._group.add(row)
-                self._rows.append(row)
+        for hit in self._index.search(query):
+            page, control = self._by_id[hit.id]
+            self._matches.append((page, control))
+            row = Adw.ActionRow()
+            row.set_title(control.label)
+            row.set_subtitle(f"{page.title}  {control.group}")
+            row.set_activatable(True)
+            row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+            row.connect("activated", self._on_activated, page.id)
+            self._group.add(row)
+            self._rows.append(row)
 
         if not self._matches:
             row = Adw.ActionRow()

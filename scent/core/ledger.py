@@ -15,6 +15,8 @@ from scent.core.storage import atomic_write_json
 
 LEDGER_VERSION = 2
 CSS_RESOURCE_ID = "css:gtk4"
+CSS_GTK3_RESOURCE_ID = "css:gtk3"
+CSS_RESOURCE_IDS = (CSS_RESOURCE_ID, CSS_GTK3_RESOURCE_ID)
 GSETTINGS_PREFIX = "gsettings:"
 
 
@@ -49,7 +51,7 @@ def _validated_snapshot(resource_id: str, snapshot: Any) -> dict[str, Any]:
                 f"Ownership ledger entry {resource_id!r} is invalid"
             ) from exc
         return snapshot
-    if resource_id == CSS_RESOURCE_ID:
+    if resource_id in CSS_RESOURCE_IDS:
         try:
             CssSnapshot.from_dict(snapshot)
         except Exception as exc:

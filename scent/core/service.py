@@ -37,13 +37,16 @@ from scent.core.layout import preserve_window_specials, parse_button_layout
 from scent.core.ledger import LedgerRecord, OwnershipLedger
 from scent.core.paths import AppPaths
 from scent.core.providers import (
+    CSS_GTK3_RESOURCE_ID,
     CSS_RESOURCE_ID,
+    CSS_RESOURCE_IDS,
     CssProvider,
     GSettingsProvider,
     ResourceAction,
     ResourceProvider,
     css_snapshot_changed,
     expected_css_snapshot,
+    is_css_resource,
     resource_id_for_target,
     target_for_resource_id,
 )
@@ -54,6 +57,8 @@ from scent.core.registry import (
     CSS_SNIPPETS,
     PRESETS,
     SETTING_CONTROLS,
+    css_control_ids_for_resource,
+    css_resource_for_feature,
     get_control,
     preset_values,
 )
@@ -116,15 +121,23 @@ class ControlService:
         backend: SettingsBackend,
         css_engine: Optional[CssEngine] = None,
         ledger: Optional[OwnershipLedger] = None,
+        gtk3_css_engine: Optional[CssEngine] = None,
     ):
         self.paths = paths
         self.backend = backend
         self.css_engine = css_engine or CssEngine(paths.css_file, paths.css_backup_file)
+        self.gtk3_css_engine = gtk3_css_engine or CssEngine(
+            paths.gtk3_css_file, paths.gtk3_css_backup_file
+        )
+        self._css_engines = {
+            CSS_RESOURCE_ID: self.css_engine,
+            CSS_GTK3_RESOURCE_ID: self.gtk3_css_engine,
+        }
         self.ledger = ledger or OwnershipLedger(paths.ledger_file)
         self.asset_locations = AssetLocations(paths)
         self._providers: dict[str, ResourceProvider] = {
             "gsettings": GSettingsProvider(backend),
-            "css": CssProvider(self.css_engine),
+            "css": CssProvider(self._css_engines),
             "file": FileProvider(
                 paths.assets_dir,
                 paths.file_backups_dir,
@@ -182,17 +195,20 @@ class ControlService:
             raise ValidationError(f"{control_id} is not a GSettings control")
         return self.backend.get(control.target.schema_id, control.target.key)
 
-    def _current_css_text(self) -> str:
-        snapshot = self.css_engine.snapshot()
+    def _current_css_text(self, resource_id: str = CSS_RESOURCE_ID) -> str:
+        snapshot = self._css_engines[resource_id].snapshot()
         return snapshot.text if snapshot.exists else ""
 
-    def _css_values(self, text: str) -> dict[str, bool]:
+    def _css_values(
+        self, text: str, resource_id: str = CSS_RESOURCE_ID
+    ) -> dict[str, bool]:
         parsed = parse_managed_css(text)
         active = set(extract_feature_css(parsed.managed)) if parsed.managed else set()
         return {
             control.id: bool(control.css_feature in active)
             for control in CSS_CONTROLS
             if control.css_feature is not None
+            and css_resource_for_feature(control.css_feature) == resource_id
         }
 
     def get_value(self, control_id: str) -> Any:
@@ -205,11 +221,19 @@ class ControlService:
                 )
             return self.backend.get(control.target.schema_id, control.target.key)
         if control.css_feature is not None:
-            return self._css_values(self._current_css_text())[control.id]
+            resource = css_resource_for_feature(control.css_feature)
+            return self._css_values(
+                self._current_css_text(resource), resource
+            )[control.id]
         raise UnknownControlError(f"Control {control_id!r} has no value source")
 
     def get_css_values(self) -> dict[str, bool]:
-        return self._css_values(self._current_css_text())
+        values: dict[str, bool] = {}
+        for resource_id in CSS_RESOURCE_IDS:
+            values.update(
+                self._css_values(self._current_css_text(resource_id), resource_id)
+            )
+        return values
 
     def capture_values(self) -> dict[str, Any]:
         """Read every available registered control for profile export."""
@@ -284,9 +308,10 @@ class ControlService:
                 )
             actions = [ResourceAction(resource_id_for_target(control.target), "reset")]
         elif control.css_feature is not None:
+            resource = css_resource_for_feature(control.css_feature)
             actions = [
                 ResourceAction(
-                    CSS_RESOURCE_ID,
+                    resource,
                     "update_features",
                     {"features": {control.css_feature: None}},
                 )
@@ -322,7 +347,7 @@ class ControlService:
         self, values: Mapping[str, Any]
     ) -> tuple[list[ResourceAction], list[str], dict[str, Any]]:
         actions: list[ResourceAction] = []
-        css_updates: dict[str, Optional[str]] = {}
+        css_updates: dict[str, dict[str, Optional[str]]] = {}
         css_ids: list[str] = []
         used_targets: set[SettingTarget] = set()
         normalized_values: dict[str, Any] = {}
@@ -353,16 +378,15 @@ class ControlService:
                 raise ValidationError(f"{control_id} expects a boolean")
             if control.css_feature is None:
                 raise UnknownControlError(f"Control {control_id!r} has no value source")
-            css_updates[control.css_feature] = (
+            resource = css_resource_for_feature(control.css_feature)
+            css_updates.setdefault(resource, {})[control.css_feature] = (
                 CSS_SNIPPETS[control.css_feature] if raw_value else None
             )
             css_ids.append(control.id)
 
-        if css_updates:
+        for resource, updates in css_updates.items():
             actions.append(
-                ResourceAction(
-                    CSS_RESOURCE_ID, "update_features", {"features": css_updates}
-                )
+                ResourceAction(resource, "update_features", {"features": updates})
             )
         return actions, css_ids, normalized_values
 
@@ -429,7 +453,8 @@ class ControlService:
                 )
             else:
                 skipped.append(control.id)
-        actions.append(ResourceAction(CSS_RESOURCE_ID, "remove"))
+        for resource_id in CSS_RESOURCE_IDS:
+            actions.append(ResourceAction(resource_id, "remove"))
         changed_controls = self._ordered_control_ids(
             [*available_ids, *(control.id for control in CSS_CONTROLS)]
         )
@@ -456,14 +481,14 @@ class ControlService:
             actions: list[ResourceAction] = []
             changed_controls: list[str] = []
             for resource_id, snapshot in record.resources.items():
-                if resource_id == CSS_RESOURCE_ID:
+                if is_css_resource(resource_id):
                     actions.append(
                         ResourceAction(
-                            CSS_RESOURCE_ID, "restore", {"snapshot": dict(snapshot)}
+                            resource_id, "restore", {"snapshot": dict(snapshot)}
                         )
                     )
                     changed_controls.extend(
-                        control.id for control in CSS_CONTROLS
+                        css_control_ids_for_resource(resource_id)
                     )
                     continue
                 if resource_id.startswith(FILE_PREFIX):
@@ -523,8 +548,8 @@ class ControlService:
                     resource_id, "restore", {"snapshot": dict(snapshot)}
                 )
             )
-            if resource_id == CSS_RESOURCE_ID:
-                changed_controls.extend(control.id for control in CSS_CONTROLS)
+            if is_css_resource(resource_id):
+                changed_controls.extend(css_control_ids_for_resource(resource_id))
             elif resource_id.startswith(FILE_PREFIX):
                 changed_controls.append(resource_id)
             else:
@@ -674,10 +699,11 @@ class ControlService:
             )
 
     def has_managed_css(self) -> bool:
-        snapshot = self.css_engine.snapshot()
-        if not snapshot.exists:
-            return False
-        return bool(parse_managed_css(snapshot.text).managed)
+        for engine in self._css_engines.values():
+            snapshot = engine.snapshot()
+            if snapshot.exists and parse_managed_css(snapshot.text).managed:
+                return True
+        return False
 
     def has_resettable_changes(self) -> bool:
         for control in SETTING_CONTROLS:
@@ -741,7 +767,7 @@ class ControlService:
     ) -> None:
         if not isinstance(snapshot, Mapping):
             raise ValidationError(f"Snapshot for {resource_id!r} is not an object")
-        if resource_id == CSS_RESOURCE_ID:
+        if is_css_resource(resource_id):
             CssSnapshot.from_dict(dict(snapshot))
             return
         if resource_id.startswith(FILE_PREFIX):
@@ -759,7 +785,7 @@ class ControlService:
     ) -> dict[str, dict[str, Any]]:
         expected: dict[str, dict[str, Any]] = {}
         for action in actions:
-            if action.resource_id == CSS_RESOURCE_ID:
+            if is_css_resource(action.resource_id):
                 pre = CssSnapshot.from_dict(dict(pre_resources[action.resource_id]))
                 anticipated = expected_css_snapshot(pre, action)
                 expected[action.resource_id] = anticipated.to_dict()
@@ -848,19 +874,21 @@ class ControlService:
             old_ledger = self.ledger.load()
             if ownership:
                 owned = dict(pre_resources)
-                if CSS_RESOURCE_ID in owned and action_list:
+                for resource_id in CSS_RESOURCE_IDS:
+                    if resource_id not in owned:
+                        continue
                     css_actions = [
                         action
                         for action in action_list
-                        if action.resource_id == CSS_RESOURCE_ID
+                        if action.resource_id == resource_id
                     ]
                     if css_actions:
-                        pre_css = CssSnapshot.from_dict(owned[CSS_RESOURCE_ID])
+                        pre_css = CssSnapshot.from_dict(owned[resource_id])
                         anticipated_css = CssSnapshot.from_dict(
-                            expected[CSS_RESOURCE_ID]
+                            expected[resource_id]
                         )
                         if not css_snapshot_changed(pre_css, anticipated_css):
-                            owned.pop(CSS_RESOURCE_ID, None)
+                            owned.pop(resource_id, None)
                 self.ledger.record_resources(owned)
 
         journal = _Journal(
@@ -989,7 +1017,7 @@ class ControlService:
             for resource_id, snapshot in raw_resources.items():
                 if not isinstance(resource_id, str) or not isinstance(snapshot, dict):
                     raise StorageError("Transaction journal resource is invalid")
-                if resource_id == CSS_RESOURCE_ID:
+                if is_css_resource(resource_id):
                     CssSnapshot.from_dict(snapshot)
                 elif resource_id.startswith(FILE_PREFIX):
                     try:

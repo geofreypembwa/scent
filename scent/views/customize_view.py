@@ -10,9 +10,12 @@ from gi.repository import Adw, Gtk
 from scent.core.assets import AssetManager
 from scent.core.catalog import ASSET_CATEGORIES, assets_in_category, get_asset
 from scent.core.extensions import EXTENSIONS, ExtensionManager, get_extension
+from scent.core.local_assets import LocalAppleManager
 from scent.core.service import ControlService
+from scent.core.shell_config import load_config, save_config
+from scent.core.shell_extensions import SHELL_ADDONS, ShellAddonManager
 from scent.core.slideshow import SlideshowManager
-from scent.views.common import run_change
+from scent.views.common import run_change, show_toast
 
 
 def _size_label(size: int | None) -> str:
@@ -46,6 +49,12 @@ class CustomizeView(Adw.PreferencesPage):
         self._slideshow_row: Adw.ExpanderRow | None = None
         self._slideshow_folder: Adw.EntryRow | None = None
         self._slideshow_interval: Adw.SpinRow | None = None
+        self._sync_row: Adw.SwitchRow | None = None
+        self.local_apple = LocalAppleManager(service)
+        self._local_group: Adw.PreferencesGroup | None = None
+        self._local_folder_row: Adw.EntryRow | None = None
+        self._local_rows: dict[str, Adw.SwitchRow] = {}
+        self._local_item_rows: list[Adw.PreferencesRow] = []
         self._asset_extensions = {
             extension.asset_id: extension.id
             for extension in EXTENSIONS
@@ -86,6 +95,8 @@ class CustomizeView(Adw.PreferencesPage):
                 group.add(row)
                 self._rows[entry.id] = row
         self._build_slideshow_group()
+        self._build_sync_group()
+        self._build_local_apple_group()
         self.reload()
 
     def _build_traffic_lights_group(self) -> None:
@@ -100,6 +111,17 @@ class CustomizeView(Adw.PreferencesPage):
         row.connect("notify::active", self._on_traffic_lights_switch)
         group.add(row)
         self._rows["traffic-lights"] = row
+
+        gtk3_row = Adw.SwitchRow()
+        gtk3_row.set_title("Traffic Light Window Controls (GTK 3)")
+        gtk3_row.set_subtitle(
+            "Paint window buttons as macOS-style colored circles in GTK 3 "
+            "apps, including GNOME Terminal."
+        )
+        gtk3_row.set_icon_name("window-close-symbolic")
+        gtk3_row.connect("notify::active", self._on_gtk3_traffic_lights_switch)
+        group.add(gtk3_row)
+        self._rows["traffic-lights-gtk3"] = gtk3_row
 
     def _build_slideshow_group(self) -> None:
         group = Adw.PreferencesGroup()
@@ -140,6 +162,161 @@ class CustomizeView(Adw.PreferencesPage):
         self._slideshow_row = expander
         self._slideshow_folder = folder_row
         self._slideshow_interval = interval_row
+
+    def _build_local_apple_group(self) -> None:
+        group = Adw.PreferencesGroup()
+        group.set_title("Local Apple Resources")
+        group.set_description(
+            "Import Apple fonts, app icons, alert sounds, and wallpapers from "
+            "a local folder on this computer. Scent copies only this folder. "
+            "It never downloads these files and never puts them in its own "
+            "package. Each switch installs or removes only its own item."
+        )
+        self.add(group)
+        self._local_group = group
+
+        folder_row = Adw.EntryRow()
+        folder_row.set_title("Local Apple Folder")
+        folder_row.set_show_apply_button(True)
+        folder_row.connect("apply", self._on_local_folder_apply)
+        group.add(folder_row)
+        self._local_folder_row = folder_row
+        self._rebuild_local_rows()
+
+    def _rebuild_local_rows(self) -> None:
+        group = self._local_group
+        if group is None:
+            return
+        for row in self._local_item_rows:
+            try:
+                group.remove(row)
+            except Exception:
+                pass
+        self._local_item_rows = []
+        self._local_rows = {}
+        try:
+            items = self.local_apple.available_items()
+        except Exception:
+            items = []
+        for item in items:
+            row = Adw.SwitchRow()
+            row.set_title(item.name)
+            row.set_subtitle(item.description)
+            row.set_icon_name("folder-download-symbolic")
+            row.connect("notify::active", self._on_local_switch, item.id)
+            group.add(row)
+            self._local_rows[item.id] = row
+            self._local_item_rows.append(row)
+        if not items:
+            info = Adw.ActionRow()
+            info.set_title("No Apple resources found")
+            info.set_subtitle(
+                "Set the folder that holds fonts, icons, sounds, and wallpapers. "
+                "For example: ~/Downloads/apple"
+            )
+            info.set_icon_name("dialog-information-symbolic")
+            info.set_sensitive(False)
+            group.add(info)
+            self._local_item_rows.append(info)
+
+    def _on_local_folder_apply(self, _row: Adw.EntryRow) -> None:
+        if self._updating or self._local_folder_row is None:
+            return
+        folder = self._local_folder_row.get_text().strip()
+        try:
+            self.local_apple.set_folder(folder)
+        except Exception as exc:
+            show_toast(self.window, f"Could not save the Apple folder: {exc}")
+            self.reload()
+            return
+        self._rebuild_local_rows()
+        self.reload()
+        if self._local_rows:
+            show_toast(self.window, "Loaded local Apple resources.")
+        else:
+            show_toast(
+                self.window, "No Apple resources found in that folder."
+            )
+
+    def _on_local_switch(
+        self, row: Adw.SwitchRow, _pspec, item_id: str
+    ) -> None:
+        if self._updating:
+            return
+        enabled = row.get_active()
+        item = self.local_apple.get_item(item_id)
+        name = item.name if item is not None else "local Apple resource"
+        run_change(
+            self.window,
+            lambda: self.local_apple.set_enabled(item_id, enabled),
+            refresh=self.on_changed,
+            success_message=(
+                f"{'Enabled' if enabled else 'Disabled'} {name}"
+            ),
+            error_prefix=(
+                f"Could not {'enable' if enabled else 'disable'} {name}"
+            ),
+            history_label=f"{'Enable' if enabled else 'Disable'} {name}",
+        )
+
+    def _build_sync_group(self) -> None:
+        group = Adw.PreferencesGroup()
+        group.set_title("Appearance Sync")
+        group.set_description(
+            "The Scent helper watches the GNOME light and dark mode. It "
+            "selects installed themes and wallpapers that match. It never "
+            "downloads files."
+        )
+        self.add(group)
+        row = Adw.SwitchRow()
+        row.set_title("Auto Light/Dark Sync")
+        row.set_subtitle(
+            "Switch between installed light and dark Scent themes and "
+            "wallpapers when GNOME changes color scheme."
+        )
+        row.set_icon_name("weather-clear-night-symbolic")
+        row.connect("notify::active", self._on_sync_switch)
+        group.add(row)
+        self._sync_row = row
+
+    def _on_sync_switch(self, row: Adw.SwitchRow, _pspec) -> None:
+        if self._updating:
+            return
+        enabled = row.get_active()
+        try:
+            config = load_config(self.service.paths.shell_config_file)
+            save_config(
+                self.service.paths.shell_config_file,
+                config.updated({"auto_light_dark": enabled}),
+            )
+            manager = ShellAddonManager(self.service.paths)
+            any_addon = any(
+                manager.is_active(addon.id) for addon in SHELL_ADDONS
+            )
+            if enabled and any_addon:
+                manager.start_helper_if_needed()
+            elif not enabled and not any_addon:
+                manager.stop_helper_if_unneeded()
+        except Exception as exc:
+            show_toast(self.window, f"Could not change appearance sync: {exc}")
+            self.reload()
+            return
+        if enabled and not any(
+            ShellAddonManager(self.service.paths).is_active(addon.id)
+            for addon in SHELL_ADDONS
+        ):
+            show_toast(
+                self.window,
+                "Appearance sync is on. Turn on Scent Shell or Clipboard "
+                "History to run the helper.",
+            )
+        else:
+            show_toast(
+                self.window,
+                "Appearance sync is on."
+                if enabled
+                else "Appearance sync is off.",
+            )
 
     def _slideshow_folder_value(self) -> str:
         assert self._slideshow_folder is not None
@@ -258,6 +435,26 @@ class CustomizeView(Adw.PreferencesPage):
             history_label=f"{'Enable' if enabled else 'Disable'} {name}",
         )
 
+    def _on_gtk3_traffic_lights_switch(
+        self, row: Adw.SwitchRow, _pspec
+    ) -> None:
+        if self._updating:
+            return
+        enabled = row.get_active()
+        name = "Traffic Light Window Controls (GTK 3)"
+        run_change(
+            self.window,
+            lambda: self.service.set_value(
+                "appearance.traffic_lights_gtk3", enabled
+            ),
+            refresh=self.on_changed,
+            success_message=f"{'Enabled' if enabled else 'Disabled'} {name}",
+            error_prefix=(
+                f"Could not {'enable' if enabled else 'disable'} {name}"
+            ),
+            history_label=f"{'Enable' if enabled else 'Disable'} {name}",
+        )
+
     def _on_asset_switch(
         self, row: Adw.SwitchRow, _pspec, asset_id: str
     ) -> None:
@@ -309,10 +506,30 @@ class CustomizeView(Adw.PreferencesPage):
                 self._slideshow_interval.set_value(
                     float(max(1, config.interval_minutes))
                 )
+            if self._sync_row is not None:
+                self._sync_row.set_active(
+                    load_config(self.service.paths.shell_config_file).auto_light_dark
+                )
+            if self._local_folder_row is not None:
+                self._local_folder_row.set_text(
+                    str(self.local_apple.folder())
+                )
+            for item_id, row in self._local_rows.items():
+                try:
+                    active = self.local_apple.is_installed(item_id)
+                except Exception:
+                    active = False
+                row.set_active(active)
             for key, row in self._rows.items():
                 try:
                     if key == "traffic-lights":
                         active = self.extensions.is_enabled("traffic-lights")
+                    elif key == "traffic-lights-gtk3":
+                        active = bool(
+                            self.service.get_value(
+                                "appearance.traffic_lights_gtk3"
+                            )
+                        )
                     elif key in self._asset_extensions:
                         active = self.extensions.is_enabled(
                             self._asset_extensions[key]

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.scent-monitor" path="/org/gnome/shell/extensions/scent-monitor/">
+    <key name="toggle-spotlight" type="s">
+      <default>"&lt;Alt&gt;space"</default>
+      <summary>Open Scent Spotlight</summary>
+      <description>Keyboard shortcut to open Scent's app search.</description>
+    </key>
+  </schema>
+</schemalist>

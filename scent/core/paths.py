@@ -35,6 +35,8 @@ class AppPaths:
     backups_dir: Path
     css_file: Path
     css_backup_file: Path
+    gtk3_css_file: Path
+    gtk3_css_backup_file: Path
     ledger_file: Path
     journal_file: Path
     lock_file: Path
@@ -51,6 +53,10 @@ class AppPaths:
     updates_file: Path
     slideshow_file: Path
     systemd_user_dir: Path
+    gnome_extensions_dir: Path
+    clipboard_file: Path
+    shell_config_file: Path
+    local_assets_file: Path
 
     @classmethod
     def from_environment(cls) -> "AppPaths":
@@ -67,6 +73,10 @@ class AppPaths:
             "SCENT_GTK4_CSS_PATH",
             config_root / "gtk-4.0" / "gtk.css",
         )
+        gtk3_css_file = _path_override(
+            "SCENT_GTK3_CSS_PATH",
+            config_root / "gtk-3.0" / "gtk.css",
+        )
         profiles_dir = _path_override(
             "SCENT_PROFILES_DIR",
             data_dir / "profiles",
@@ -81,6 +91,8 @@ class AppPaths:
             backups_dir=backups_dir,
             css_file=css_file,
             css_backup_file=state_dir / "backups" / "gtk4.css",
+            gtk3_css_file=gtk3_css_file,
+            gtk3_css_backup_file=state_dir / "backups" / "gtk3.css",
             ledger_file=state_dir / "ownership.json",
             journal_file=state_dir / "transaction.json",
             lock_file=state_dir / "scent.lock",
@@ -97,4 +109,8 @@ class AppPaths:
             updates_file=state_dir / "updates.json",
             slideshow_file=state_dir / "wallpaper-slideshow.json",
             systemd_user_dir=config_root / "systemd" / "user",
+            gnome_extensions_dir=data_root / "gnome-shell" / "extensions",
+            clipboard_file=state_dir / "clipboard.json",
+            shell_config_file=state_dir / "shell-config.json",
+            local_assets_file=state_dir / "local-assets.json",
         )

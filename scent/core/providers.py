@@ -18,7 +18,13 @@ from scent.core.gsettings import SettingState, SettingTarget, SettingsBackend
 from scent.core.ledger import parse_target
 
 CSS_RESOURCE_ID = "css:gtk4"
+CSS_GTK3_RESOURCE_ID = "css:gtk3"
+CSS_RESOURCE_IDS = (CSS_RESOURCE_ID, CSS_GTK3_RESOURCE_ID)
 GSETTINGS_PREFIX = "gsettings:"
+
+
+def is_css_resource(resource_id: str) -> bool:
+    return resource_id in CSS_RESOURCE_IDS
 FILE_PREFIX = "file:"
 
 
@@ -35,7 +41,7 @@ def target_for_resource_id(resource_id: str) -> SettingTarget:
 def provider_name_for(resource_id: str) -> str:
     if resource_id.startswith(GSETTINGS_PREFIX):
         return "gsettings"
-    if resource_id == CSS_RESOURCE_ID:
+    if is_css_resource(resource_id):
         return "css"
     if resource_id.startswith(FILE_PREFIX):
         return "file"
@@ -125,48 +131,51 @@ class GSettingsProvider(ResourceProvider):
 class CssProvider(ResourceProvider):
     name = "css"
 
-    def __init__(self, engine: CssEngine):
-        self.engine = engine
+    def __init__(self, engines: CssEngine | Mapping[str, CssEngine]):
+        if isinstance(engines, Mapping):
+            self.engines = dict(engines)
+        else:
+            self.engines = {CSS_RESOURCE_ID: engines}
+        self.engine = self.engines.get(CSS_RESOURCE_ID)
+
+    def _engine(self, resource_id: str) -> CssEngine:
+        try:
+            return self.engines[resource_id]
+        except KeyError as exc:
+            raise ValidationError(f"Unknown CSS resource: {resource_id!r}") from exc
 
     @staticmethod
     def _snapshot_data(snapshot: CssSnapshot) -> dict[str, Any]:
         return snapshot.to_dict()
 
     def capture(self, resource_id: str) -> dict[str, Any]:
-        if resource_id != CSS_RESOURCE_ID:
-            raise ValidationError(f"Unknown CSS resource: {resource_id!r}")
-        return self._snapshot_data(self.engine.snapshot())
+        return self._snapshot_data(self._engine(resource_id).snapshot())
 
     def apply(self, action: ResourceAction) -> None:
-        if action.resource_id != CSS_RESOURCE_ID:
-            raise ValidationError(f"Unknown CSS resource: {action.resource_id!r}")
+        engine = self._engine(action.resource_id)
         if action.kind == "update_features":
             features = action.payload.get("features")
             if not isinstance(features, Mapping):
                 raise CssError("CSS update action is missing features")
-            self.engine.update_features(dict(features))
+            engine.update_features(dict(features))
             return
         if action.kind == "remove":
-            self.engine.remove_managed()
+            engine.remove_managed()
             return
         if action.kind in ("restore", "css_restore"):
             snapshot = action.payload.get("snapshot")
             if snapshot is None:
                 raise CssError("CSS restore action is missing its snapshot")
-            self.engine.restore(CssSnapshot.from_dict(snapshot))
+            engine.restore(CssSnapshot.from_dict(snapshot))
             return
         raise CssError(f"Unknown CSS action: {action.kind!r}")
 
     def restore(self, resource_id: str, snapshot: Mapping[str, Any]) -> None:
-        if resource_id != CSS_RESOURCE_ID:
-            raise ValidationError(f"Unknown CSS resource: {resource_id!r}")
-        self.engine.restore(CssSnapshot.from_dict(dict(snapshot)))
+        self._engine(resource_id).restore(CssSnapshot.from_dict(dict(snapshot)))
 
     def verify(self, resource_id: str, expected: Mapping[str, Any]) -> None:
-        if resource_id != CSS_RESOURCE_ID:
-            raise ValidationError(f"Unknown CSS resource: {resource_id!r}")
         expected_snapshot = CssSnapshot.from_dict(dict(expected))
-        actual = self.engine.snapshot()
+        actual = self._engine(resource_id).snapshot()
         if actual.exists != expected_snapshot.exists or (
             expected_snapshot.exists and actual.text != expected_snapshot.text
         ):

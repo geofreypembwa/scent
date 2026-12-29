@@ -17,11 +17,13 @@ from scent.core.service import ControlChange, ControlService
 from scent.core.updates import UpdateChecker
 from scent.views.capability_view import CapabilityPage, SearchView
 from scent.views.common import show_toast
+from scent.views.compatibility_view import CompatibilityView
 from scent.views.customize_view import CustomizeView
 from scent.views.monitor_view import MonitorView
 from scent.views.presets_view import PresetsView
 from scent.views.profiles_view import ProfilesView
 from scent.views.recovery_view import RecoveryView
+from scent.views.shell_addons_view import ShellAddonsView
 from scent.views.updates_view import UpdatesView
 
 PAGE_NAMES = (
@@ -29,6 +31,8 @@ PAGE_NAMES = (
     "customize",
     *(page.id for page in CAPABILITY_PAGES),
     "monitor",
+    "shell-addons",
+    "compatibility",
     "profiles",
     "recovery",
     "updates",
@@ -109,6 +113,8 @@ class ScentWindow(Adw.ApplicationWindow):
             self.refresh_views,
         )
         self.monitor_view = MonitorView()
+        self.shell_addons_view = ShellAddonsView(self.service, self)
+        self.compatibility_view = CompatibilityView(self.service, self)
         self.profiles_view = ProfilesView(
             self.service,
             self,
@@ -125,6 +131,8 @@ class ScentWindow(Adw.ApplicationWindow):
             self.customize_view,
             *self.capability_views.values(),
             self.monitor_view,
+            self.shell_addons_view,
+            self.compatibility_view,
             self.profiles_view,
             self.recovery_view,
             self.updates_view,
@@ -156,6 +164,18 @@ class ScentWindow(Adw.ApplicationWindow):
             "monitor",
             self.monitor_view.get_title(),
             self.monitor_view.get_icon_name(),
+        )
+        self.stack.add_titled_with_icon(
+            self.shell_addons_view,
+            "shell-addons",
+            self.shell_addons_view.get_title(),
+            self.shell_addons_view.get_icon_name(),
+        )
+        self.stack.add_titled_with_icon(
+            self.compatibility_view,
+            "compatibility",
+            self.compatibility_view.get_title(),
+            self.compatibility_view.get_icon_name(),
         )
         self.stack.add_titled_with_icon(
             self.profiles_view,

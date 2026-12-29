@@ -1,0 +1,8 @@
+{
+  "uuid": "scent-monitor@brisk.desktop",
+  "name": "Scent Shell",
+  "description": "Scent's own shell extension: top bar stats, menu bar, Dynamic Island, desktop widgets, dock, Control Center, and Spotlight. Managed by Scent.",
+  "settings-schema": "org.gnome.shell.extensions.scent-monitor",
+  "shell-version": ["48", "49", "50", "51"],
+  "version": 2
+}

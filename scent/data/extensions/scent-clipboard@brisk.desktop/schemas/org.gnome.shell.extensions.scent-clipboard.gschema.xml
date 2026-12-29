@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.scent-clipboard" path="/org/gnome/shell/extensions/scent-clipboard/">
+    <key name="toggle-clipboard" type="s">
+      <default>"&lt;Super&gt;&lt;Shift&gt;v"</default>
+      <summary>Open Scent clipboard history</summary>
+      <description>Keyboard shortcut to open the clipboard history menu.</description>
+    </key>
+  </schema>
+</schemalist>

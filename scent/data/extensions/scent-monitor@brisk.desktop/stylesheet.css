@@ -1,0 +1,112 @@
+/* Scent Shell styles. Loaded by GNOME Shell for this extension only. */
+
+.scent-island {
+    padding: 2px 14px;
+    border-radius: 999px;
+    background-color: rgba(20, 20, 22, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.scent-island-label {
+    color: #ffffff;
+    font-weight: 600;
+    font-size: 12px;
+}
+
+.scent-widget {
+    padding: 18px 22px;
+    border-radius: 22px;
+    background-color: rgba(20, 20, 22, 0.58);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+}
+
+.scent-widget-time {
+    font-size: 44px;
+    font-weight: 700;
+}
+
+.scent-widget-date {
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.scent-widget-calendar {
+    font-family: monospace;
+    font-size: 11px;
+}
+
+.scent-dock {
+    padding: 8px 14px;
+    margin-bottom: 12px;
+    border-radius: 24px;
+    background-color: rgba(20, 20, 22, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    spacing: 10px;
+}
+
+.scent-dock-item {
+    padding: 4px;
+    border-radius: 14px;
+    background-color: transparent;
+    border: none;
+}
+
+.scent-spotlight-backdrop {
+    background-color: rgba(0, 0, 0, 0.35);
+}
+
+.scent-spotlight-box {
+    width: 560px;
+    padding: 16px;
+    border-radius: 18px;
+    background-color: rgba(28, 28, 32, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    spacing: 8px;
+}
+
+.scent-spotlight-entry {
+    font-size: 18px;
+    padding: 8px 10px;
+}
+
+.scent-spotlight-result {
+    padding: 6px 10px;
+    border-radius: 10px;
+    color: #ffffff;
+}
+
+/* Shell Blur: frosted Scent Shell surfaces and the blurred top bar clone. */
+.scent-frosted .scent-widget,
+.scent-frosted .scent-dock,
+.scent-frosted .scent-island,
+.scent-frosted .scent-spotlight-box {
+    background-color: rgba(28, 28, 32, 0.78);
+    border-color: rgba(255, 255, 255, 0.22);
+}
+
+.scent-blur-clone {
+    background-color: transparent;
+}
+
+/* Liquid Glass: glass tint, gradient, and bright edges. */
+.scent-glass .scent-widget,
+.scent-glass .scent-dock,
+.scent-glass .scent-island,
+.scent-glass .scent-spotlight-box {
+    background-color: rgba(255, 255, 255, 0.16);
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(255, 255, 255, 0.26);
+    background-gradient-end: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.38);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+#panel.scent-glass-panel {
+    background-color: rgba(255, 255, 255, 0.12);
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(255, 255, 255, 0.22);
+    background-gradient-end: rgba(255, 255, 255, 0.05);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.28);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}

@@ -31,7 +31,7 @@ scent = "scent.app:main"
 include = ["scent*"]
 
 [tool.setuptools.package-data]
-scent = ["data/*.css"]
+scent = ["data/*.css", "data/extensions/*/*", "data/extensions/*/*/*", "data/extensions/*/schemas/*.xml"]
 
 [tool.setuptools.data-files]
 "share/applications" = ["data/com.brisk.desktop.scent.desktop"]

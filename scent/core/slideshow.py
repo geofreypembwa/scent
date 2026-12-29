@@ -204,7 +204,7 @@ class SlideshowManager:
             "[Service]\n"
             "Type=oneshot\n"
             f"Environment={shlex.quote('PYTHONPATH=' + str(package_root))}\n"
-            f"ExecStart={python} -m scent.slideshow --next\n"
+            f"ExecStart={python} -m scent.core.slideshow --next\n"
         )
 
     def _timer_text(self, minutes: int) -> str:
@@ -318,7 +318,7 @@ class SlideshowManager:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if "--next" not in args:
-        print("Usage: python3 -m scent.slideshow --next")
+        print("Usage: python3 -m scent.core.slideshow --next")
         return 2
     manager = SlideshowManager(AppPaths.from_environment())
     manager.advance()

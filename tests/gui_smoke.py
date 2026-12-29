@@ -49,7 +49,11 @@ def isolate_environment(root: Path) -> None:
     os.environ["XDG_DATA_HOME"] = str(root / "data")
     os.environ["XDG_STATE_HOME"] = str(root / "state")
     os.environ["XDG_CACHE_HOME"] = str(root / "cache")
-    for key in ("SCENT_GTK4_CSS_PATH", "SCENT_PROFILES_DIR"):
+    for key in (
+        "SCENT_GTK4_CSS_PATH",
+        "SCENT_GTK3_CSS_PATH",
+        "SCENT_PROFILES_DIR",
+    ):
         os.environ.pop(key, None)
 
 
@@ -108,6 +112,8 @@ def run_fake_backend_smoke(root: Path) -> None:
         "notifications",
         "shortcuts",
         "monitor",
+        "shell-addons",
+        "compatibility",
         "profiles",
         "recovery",
         "updates",
@@ -188,6 +194,14 @@ def run_fake_backend_smoke(root: Path) -> None:
     traffic_lights_switch.set_active(False)
     pump()
     assert not window.service.get_css_values()["appearance.traffic_lights"]
+    gtk3_switch = customize._rows["traffic-lights-gtk3"]
+    gtk3_switch.set_active(True)
+    pump()
+    assert window.service.get_css_values()["appearance.traffic_lights_gtk3"]
+    gtk3_switch.set_active(False)
+    pump()
+    assert not window.service.get_css_values()["appearance.traffic_lights_gtk3"]
+    assert customize._sync_row is not None
     assert "wallpaper-macos-dark" in customize._rows
     assert "theme-whitesur-dark" in customize._rows
     assert "font-inter" in customize._rows
@@ -202,6 +216,55 @@ def run_fake_backend_smoke(root: Path) -> None:
     assert customize._slideshow_interval is not None
     assert window.stack.get_page(window.monitor_view).get_name() == "monitor"
     assert window.monitor_view._rows["cpu"].get_subtitle()
+    assert (
+        window.stack.get_page(window.shell_addons_view).get_name()
+        == "shell-addons"
+    )
+    assert set(window.shell_addons_view._rows) == {"monitor", "clipboard"}
+    assert set(window.shell_addons_view._option_rows) == {
+        "menu_bar",
+        "dynamic_island",
+        "desktop_widgets",
+        "dock",
+        "control_center",
+        "spotlight",
+        "weather",
+        "sun_widget",
+        "widget_gravity",
+    }
+    assert set(window.shell_addons_view._text_rows) == {
+        "weather_city",
+        "latitude",
+        "longitude",
+    }
+    assert set(window.shell_addons_view._effect_rows) == {
+        "blur",
+        "liquid_glass",
+        "magic_lamp",
+        "wobbly_windows",
+        "desktop_cube",
+    }
+    assert window.shell_addons_view._terminal_row is not None
+    assert window.shell_addons_view._gdm_row is not None
+    assert window.shell_addons_view._keyd_row is not None
+    assert set(window.shell_addons_view._clipboard_rows) == {
+        "memory_only",
+        "clear_on_lock",
+    }
+    assert window.shell_addons_view._clipboard_size_row is not None
+    option = window.shell_addons_view._option_rows["menu_bar"]
+    option.set_active(True)
+    pump()
+    assert window.service.paths.shell_config_file.exists()
+    option.set_active(False)
+    pump()
+    assert window.shell_addons_view.helper_row.get_subtitle()
+    assert (
+        window.stack.get_page(window.compatibility_view).get_name()
+        == "compatibility"
+    )
+    assert window.compatibility_view.coverage_row.get_subtitle()
+    assert window.compatibility_view._extension_rows
     assert window.updates_view.update_row is not None
 
     pause = window.service.set_value("appearance.animations", False)
@@ -351,7 +414,7 @@ def run_real_backend_smoke(root: Path) -> None:
     window.present()
     pump(0.15)
     assert window.sidebar.get_stack() is window.stack
-    assert window.stack.get_pages().get_n_items() == 15
+    assert window.stack.get_pages().get_n_items() == 17
     available = sum(
         1
         for control_id in (

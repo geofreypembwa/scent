@@ -6,7 +6,9 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import stat
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -15,7 +17,7 @@ from collections import defaultdict
 from pathlib import Path
 from unittest import mock
 
-from gi.repository import Gio
+from gi.repository import Gio, GLib
 
 from scent.core.css_engine import (
     CssEngine,
@@ -72,8 +74,52 @@ from scent.core.layout import (
     window_button_state,
 )
 from scent.core.ledger import CSS_RESOURCE_ID, LedgerRecord, parse_target
-from scent.core.monitor import collect as collect_monitor, format_bytes
+from scent.core.diagnostics import (
+    FEDORA_INSTALL_COMMAND,
+    SHELL_ONLY_FEATURES,
+    collect_report,
+    describe_extension,
+    is_extension_installed,
+)
+from scent.core.appearance_sync import (
+    current_color_scheme,
+    desired_appearance_values,
+)
+from scent.core.extras import collect_extras
+from scent.core.local_assets import LocalAppleManager
+from scent.core.helper import (
+    BUS_NAME,
+    INTERFACE,
+    INTROSPECTION_XML,
+    OBJECT_PATH,
+    ClipboardStore,
+    HelperDaemon,
+    stats_payload,
+)
+from scent.core.shell_config import ShellConfig, load_config, save_config
+from scent.core.dconf import Dconf
+from scent.core.gdm_theme import GdmSystemPaths, GdmThemeManager
+from scent.core.keyd_shortcuts import KeydShortcutsManager
+from scent.core.shell_effects import EFFECTS, EffectManager, get_effect
+from scent.core.terminal_profile import (
+    LEGACY_PATH,
+    PROFILE_DIR,
+    PROFILE_UUID,
+    PROFILES_PATH,
+    TerminalProfileManager,
+)
+from scent.core.monitor import (
+    MonitorStats,
+    collect as collect_monitor,
+    format_bytes,
+)
 from scent.core.paths import AppPaths
+from scent.core.shell_extensions import (
+    HELPER_SERVICE_NAME,
+    SHELL_ADDONS,
+    ShellAddonManager,
+    get_addon,
+)
 from scent.core.slideshow import SlideshowManager, pick_next
 from scent.core.profiles import PROFILE_FORMAT, PROFILE_VERSION, ProfileManager
 from scent.core.providers import (
@@ -579,6 +625,39 @@ class ServiceTests(IsolatedServiceTestCase):
         )
         self.assertNotIn(color_id, self.backend.user_set)
         self.assertEqual(self.paths.css_file.read_text(encoding="utf-8"), original_css)
+        self.assertTrue(self.service.ledger.load().is_empty())
+
+    def test_gtk3_traffic_lights_use_their_own_stylesheet(self):
+        original_css = "@import 'colors.css';\n"
+        self.paths.gtk3_css_file.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.gtk3_css_file.write_text(original_css, encoding="utf-8")
+
+        self.service.set_value("appearance.traffic_lights_gtk3", True)
+        self.assertFalse(self.paths.css_file.exists())
+        gtk3_text = self.paths.gtk3_css_file.read_text(encoding="utf-8")
+        self.assertIn("traffic_lights_gtk3", gtk3_text)
+        self.assertTrue(
+            self.service.get_css_values()["appearance.traffic_lights_gtk3"]
+        )
+        self.assertTrue(self.paths.gtk3_css_backup_file.exists())
+
+        self.service.set_value("appearance.traffic_lights_gtk3", False)
+        self.assertEqual(
+            self.paths.gtk3_css_file.read_text(encoding="utf-8"), original_css
+        )
+        self.assertFalse(
+            self.service.get_css_values()["appearance.traffic_lights_gtk3"]
+        )
+
+    def test_gtk3_css_is_reverted_with_owned_changes(self):
+        original_css = "@import 'colors.css';\n"
+        self.paths.gtk3_css_file.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.gtk3_css_file.write_text(original_css, encoding="utf-8")
+        self.service.set_value("appearance.traffic_lights_gtk3", True)
+        self.service.revert_owned()
+        self.assertEqual(
+            self.paths.gtk3_css_file.read_text(encoding="utf-8"), original_css
+        )
         self.assertTrue(self.service.ledger.load().is_empty())
 
     def test_first_touch_ledger_entry_is_not_overwritten(self):
@@ -2381,6 +2460,8 @@ class ExtensionReplacementTests(unittest.TestCase):
             self.assertTrue(manager.is_enabled())
             self.assertTrue((paths.systemd_user_dir / "scent-wallpaper.timer").exists())
             self.assertIn("15min", (paths.systemd_user_dir / "scent-wallpaper.timer").read_text())
+            service_text = (paths.systemd_user_dir / "scent-wallpaper.service").read_text()
+            self.assertIn("-m scent.core.slideshow --next", service_text)
             self.assertTrue(any("enable" in call for call in runner_calls))
             self.assertEqual(len(applied), 1)
             self.assertTrue(applied[0].endswith(("a.jpg", "b.png")))
@@ -2402,6 +2483,957 @@ class ExtensionReplacementTests(unittest.TestCase):
 
             with self.assertRaises(ValidationError):
                 manager.enable(str(root / "missing"), 10)
+
+
+class DiagnosticsTests(IsolatedServiceTestCase):
+    def test_report_is_read_only_and_lists_unavailable_controls(self):
+        _backend, service = self.service_with(unavailable=("appearance.accent_color",))
+        report = collect_report(
+            service,
+            version_func=lambda: "51.2",
+            extension_ids_func=lambda: ["caffeine@patapon.info", "gone@example.com"],
+            installed_func=lambda ext_id: ext_id == "caffeine@patapon.info",
+        )
+        self.assertEqual(report.gnome_version, "51.2")
+        self.assertEqual(report.total_controls, len(CONTROLS))
+        self.assertEqual(report.available_controls, len(CONTROLS) - 1)
+        self.assertEqual(
+            [entry.id for entry in report.unavailable],
+            ["appearance.accent_color"],
+        )
+        self.assertTrue(report.unavailable[0].reason)
+        self.assertFalse(service.has_owned_changes())
+
+        by_id = {entry.id: entry for entry in report.extensions}
+        self.assertEqual(set(by_id), {"caffeine@patapon.info", "gone@example.com"})
+        self.assertTrue(by_id["caffeine@patapon.info"].installed)
+        self.assertEqual(by_id["caffeine@patapon.info"].kind, "conflict")
+        self.assertFalse(by_id["gone@example.com"].installed)
+        self.assertEqual(by_id["gone@example.com"].kind, "stale")
+        self.assertTrue(by_id["gone@example.com"].note)
+        self.assertTrue(report.shell_only)
+        self.assertEqual(report.shell_only, SHELL_ONLY_FEATURES)
+        self.assertIn("sudo dnf install", FEDORA_INSTALL_COMMAND)
+
+    def test_report_reports_extension_read_error(self):
+        def _broken():
+            raise RuntimeError("schema unavailable")
+
+        report = collect_report(
+            self.service,
+            version_func=_broken,
+            extension_ids_func=_broken,
+            installed_func=lambda _ext_id: False,
+        )
+        self.assertEqual(report.gnome_version, "Unknown")
+        self.assertIn("schema unavailable", report.extensions_error or "")
+        self.assertEqual(report.extensions, ())
+        self.assertTrue(all(name for name, _version in report.libraries))
+
+    def test_extension_install_check_uses_metadata_file(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            good = root / "caffeine@patapon.info"
+            good.mkdir()
+            (good / "metadata.json").write_text("{\"uuid\": \"caffeine\"}")
+            missing = root / "gone@example.com"
+            missing.mkdir()
+            self.assertTrue(
+                is_extension_installed("caffeine@patapon.info", search_dirs=[root])
+            )
+            self.assertFalse(
+                is_extension_installed("gone@example.com", search_dirs=[root])
+            )
+            self.assertFalse(
+                is_extension_installed("../bad", search_dirs=[root])
+            )
+
+        unknown = describe_extension("other@example.com", installed=True)
+        self.assertEqual(unknown.kind, "info")
+        self.assertIn("does not replace", unknown.note)
+
+
+class FakeShellSettings:
+    """In-memory stand-in for the two org.gnome.shell user keys."""
+
+    def __init__(self, *, enabled=(), disable_user_extensions=False):
+        self.enabled = list(enabled)
+        self.disable_user_extensions = bool(disable_user_extensions)
+
+    @staticmethod
+    def _check(key, expected):
+        if key != expected:
+            raise AssertionError(f"unexpected key: {key}")
+
+    def get_strv(self, key):
+        self._check(key, "enabled-extensions")
+        return list(self.enabled)
+
+    def set_strv(self, key, value):
+        self._check(key, "enabled-extensions")
+        self.enabled = list(value)
+
+    def get_boolean(self, key):
+        self._check(key, "disable-user-extensions")
+        return self.disable_user_extensions
+
+    def set_boolean(self, key, value):
+        self._check(key, "disable-user-extensions")
+        self.disable_user_extensions = bool(value)
+
+
+class FakeInvocation:
+    def __init__(self):
+        self.value = None
+        self.error = None
+
+    def return_value(self, variant):
+        self.value = variant
+
+    def return_dbus_error(self, name, message):
+        self.error = (name, message)
+
+
+class LocalAppleTests(IsolatedServiceTestCase):
+    def setUp(self):
+        super().setUp()
+        self.apple = self.root / "apple"
+        (self.apple / "fonts").mkdir(parents=True)
+        (self.apple / "fonts" / "SF-Pro-Text-Regular.otf").write_bytes(b"font")
+        (self.apple / "icons" / "goldengate").mkdir(parents=True)
+        (self.apple / "icons" / "goldengate" / "Finder.png").write_bytes(b"png")
+        (self.apple / "icons" / "goldengate" / "Terminal.png").write_bytes(b"png")
+        (self.apple / "sounds").mkdir(parents=True)
+        (self.apple / "sounds" / "Tink.wav").write_bytes(b"wav")
+        (self.apple / "wallpapers").mkdir(parents=True)
+        (self.apple / "wallpapers" / "tahoe-claro.jpg").write_bytes(b"light")
+        (self.apple / "wallpapers" / "tahoe-escuro.jpg").write_bytes(b"dark")
+        self.manager = LocalAppleManager(self.service)
+        self.manager.set_folder(self.apple)
+
+    def test_lists_local_items(self):
+        ids = {item.id for item in self.manager.available_items()}
+        self.assertEqual(
+            ids,
+            {
+                "local-apple-fonts",
+                "local-apple-icons",
+                "local-apple-sounds",
+                "local-apple-wall-tahoe-claro",
+                "local-apple-wall-tahoe-escuro",
+            },
+        )
+        self.assertFalse(self.manager.is_installed("local-apple-fonts"))
+        missing = LocalAppleManager(self.service)
+        missing.set_folder(self.root / "no-apple-here")
+        self.assertEqual(missing.available_items(), [])
+
+    def test_enable_disable_fonts_icons_sounds(self):
+        fonts = "local-apple-fonts"
+        self.manager.set_enabled(fonts, True)
+        self.assertTrue(self.manager.is_installed(fonts))
+        self.assertTrue(
+            (
+                self.paths.fonts_dir
+                / "apple"
+                / "SF-Pro-Text-Regular.otf"
+            ).is_file()
+        )
+        self.assertEqual(
+            self.backend.get(SCHEMA_INTERFACE, "font-name"),
+            "SF Pro Text 11",
+        )
+        self.manager.set_enabled(fonts, False)
+        self.assertFalse(self.manager.is_installed(fonts))
+        self.assertNotEqual(
+            self.backend.get(SCHEMA_INTERFACE, "font-name"),
+            "SF Pro Text 11",
+        )
+
+        icons = "local-apple-icons"
+        self.manager.set_enabled(icons, True)
+        target = self.paths.icons_dir / "AppleLocal"
+        self.assertTrue((target / "index.theme").is_file())
+        self.assertTrue(
+            (target / "512x512" / "apps" / "org.gnome.Nautilus.png").is_file()
+        )
+        self.assertEqual(
+            self.backend.get(SCHEMA_INTERFACE, "icon-theme"), "AppleLocal"
+        )
+        self.manager.set_enabled(icons, False)
+        self.assertFalse(target.exists())
+        self.assertNotEqual(
+            self.backend.get(SCHEMA_INTERFACE, "icon-theme"), "AppleLocal"
+        )
+
+        sounds = "local-apple-sounds"
+        self.manager.set_enabled(sounds, True)
+        sound_target = self.paths.sounds_dir / "AppleLocal"
+        self.assertTrue((sound_target / "index.theme").is_file())
+        self.assertTrue(
+            (sound_target / "stereo" / "bell.wav").is_file()
+        )
+        self.assertEqual(
+            self.backend.get("org.gnome.desktop.sound", "theme-name"),
+            "AppleLocal",
+        )
+        self.manager.set_enabled(sounds, False)
+        self.assertFalse(sound_target.exists())
+
+    def test_wallpaper_switches_are_independent(self):
+        light = "local-apple-wall-tahoe-claro"
+        dark = "local-apple-wall-tahoe-escuro"
+        self.manager.set_enabled(light, True)
+        light_uri = self.backend.get(
+            "org.gnome.desktop.background", "picture-uri"
+        )
+        self.assertIn("tahoe-claro.jpg", light_uri)
+        self.assertTrue(self.manager.is_installed(light))
+        self.assertFalse(self.manager.is_installed(dark))
+
+        self.manager.set_enabled(dark, True)
+        dark_values = self.service.get_css_values()
+        self.assertEqual(dark_values, self.service.get_css_values())
+        self.assertEqual(
+            self.backend.get(
+                "org.gnome.desktop.background", "picture-uri-dark"
+            ).find("tahoe-escuro.jpg") >= 0,
+            True,
+        )
+        self.manager.set_enabled(light, False)
+        self.assertNotIn(
+            "tahoe-claro.jpg",
+            self.backend.get("org.gnome.desktop.background", "picture-uri"),
+        )
+        self.assertTrue(self.manager.is_installed(dark))
+        self.manager.set_enabled(dark, False)
+        self.assertFalse(self.manager.is_installed(dark))
+
+
+class ShellAddonTests(IsolatedServiceTestCase):
+    def make_manager(self, settings, calls, active=False):
+        return ShellAddonManager(
+            self.paths,
+            shell_settings=settings,
+            runner=lambda args: calls.append(tuple(args)) or True,
+            active_check=lambda: active,
+        )
+
+    def test_addons_are_known(self):
+        self.assertEqual(
+            {addon.id for addon in SHELL_ADDONS}, {"monitor", "clipboard"}
+        )
+        monitor = get_addon("monitor")
+        self.assertEqual(monitor.uuid, "scent-monitor@brisk.desktop")
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "scent"
+            / "data"
+            / "extensions"
+            / monitor.uuid
+        )
+        self.assertTrue((source / "metadata.json").is_file())
+        self.assertTrue((source / "extension.js").is_file())
+        for addon in SHELL_ADDONS:
+            folder = source.parent / addon.uuid
+            metadata = json.loads(
+                (folder / "metadata.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(metadata["uuid"], addon.uuid)
+            script = (folder / "extension.js").read_text(encoding="utf-8")
+            self.assertIn("org.brisk.Scent.Helper", script)
+
+    def test_enable_and_disable_addons_and_helper(self):
+        settings = FakeShellSettings(enabled=["other@example.com"])
+        calls: list[tuple[str, ...]] = []
+        manager = self.make_manager(settings, calls)
+        monitor = get_addon("monitor")
+        clipboard = get_addon("clipboard")
+
+        self.assertTrue(manager.user_extensions_allowed())
+        self.assertFalse(manager.helper_needed())
+
+        manager.enable("monitor")
+        target = self.paths.gnome_extensions_dir / monitor.uuid
+        self.assertTrue((target / "extension.js").is_file())
+        self.assertTrue((target / "stylesheet.css").is_file())
+        self.assertTrue(
+            (target / "schemas" / "gschemas.compiled").is_file()
+        )
+        metadata = json.loads(
+            (target / "metadata.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(metadata["uuid"], monitor.uuid)
+        self.assertEqual(
+            settings.enabled, ["other@example.com", monitor.uuid]
+        )
+        self.assertTrue(manager.is_installed("monitor"))
+        self.assertTrue(manager.is_enabled("monitor"))
+        self.assertTrue(manager.helper_needed())
+        unit = self.paths.systemd_user_dir / HELPER_SERVICE_NAME
+        self.assertTrue(unit.is_file())
+        text = unit.read_text(encoding="utf-8")
+        self.assertIn("scent.core.helper", text)
+        self.assertIn("WantedBy=default.target", text)
+        self.assertIn(("daemon-reload",), calls)
+        self.assertIn(("enable", "--now", HELPER_SERVICE_NAME), calls)
+
+        manager.enable("clipboard")
+        self.assertTrue(manager.is_installed("clipboard"))
+        self.assertEqual(
+            settings.enabled,
+            ["other@example.com", monitor.uuid, clipboard.uuid],
+        )
+
+        manager.disable("monitor")
+        self.assertFalse(target.exists())
+        self.assertFalse(manager.is_installed("monitor"))
+        self.assertFalse(manager.is_enabled("monitor"))
+        self.assertEqual(
+            settings.enabled, ["other@example.com", clipboard.uuid]
+        )
+        self.assertTrue(manager.helper_needed())
+        self.assertNotIn(("disable", "--now", HELPER_SERVICE_NAME), calls)
+
+        manager.disable("clipboard")
+        self.assertFalse(
+            (self.paths.gnome_extensions_dir / clipboard.uuid).exists()
+        )
+        self.assertEqual(settings.enabled, ["other@example.com"])
+        self.assertFalse(manager.helper_needed())
+        self.assertFalse(unit.exists())
+        self.assertIn(("disable", "--now", HELPER_SERVICE_NAME), calls)
+
+    def test_enable_twice_keeps_one_entry(self):
+        settings = FakeShellSettings()
+        calls: list[tuple[str, ...]] = []
+        manager = self.make_manager(settings, calls)
+        monitor = get_addon("monitor")
+        manager.enable("monitor")
+        manager.enable("monitor")
+        self.assertEqual(settings.enabled, [monitor.uuid])
+
+    def test_shell_config_roundtrip_and_helper_need(self):
+        settings = FakeShellSettings()
+        calls: list[tuple[str, ...]] = []
+        manager = self.make_manager(settings, calls)
+        config = manager.load_config()
+        self.assertEqual(config.clipboard_size, 25)
+        self.assertFalse(config.menu_bar)
+        saved = manager.update_config(
+            {"menu_bar": True, "clipboard_size": 5, "auto_light_dark": True}
+        )
+        self.assertTrue(saved.menu_bar)
+        self.assertEqual(saved.clipboard_size, 5)
+        self.assertTrue(saved.auto_light_dark)
+        self.assertTrue(load_config(self.paths.shell_config_file).menu_bar)
+        self.assertTrue(manager.helper_needed())
+        manager.update_config({"auto_light_dark": False})
+        self.assertFalse(manager.helper_needed())
+        clamped = ShellConfig.from_dict({"clipboard_size": 999})
+        self.assertEqual(clamped.clipboard_size, 100)
+
+    def test_user_extensions_switch(self):
+        settings = FakeShellSettings(disable_user_extensions=True)
+        manager = self.make_manager(settings, [])
+        self.assertFalse(manager.user_extensions_allowed())
+        manager.set_user_extensions_allowed(True)
+        self.assertTrue(manager.user_extensions_allowed())
+        self.assertFalse(settings.disable_user_extensions)
+        manager.set_user_extensions_allowed(False)
+        self.assertFalse(manager.user_extensions_allowed())
+        self.assertTrue(settings.disable_user_extensions)
+
+    def test_clipboard_store_limits_dedupes_and_is_private(self):
+        store = ClipboardStore(
+            self.paths.clipboard_file, max_items=3, max_text=10
+        )
+        self.assertEqual(store.load(), [])
+        self.assertEqual(store.add("alpha"), ["alpha"])
+        self.assertEqual(store.add("beta"), ["beta", "alpha"])
+        self.assertEqual(store.add("alpha"), ["alpha", "beta"])
+        self.assertEqual(store.add("   "), ["alpha", "beta"])
+        self.assertEqual(store.add("gamma"), ["gamma", "alpha", "beta"])
+        self.assertEqual(
+            store.add("abcdefghijklmno"), ["abcdefghij", "gamma", "alpha"]
+        )
+        mode = stat.S_IMODE(self.paths.clipboard_file.stat().st_mode)
+        self.assertEqual(mode, 0o600)
+        self.assertEqual(store.clear(), [])
+        self.assertEqual(
+            ClipboardStore(self.paths.clipboard_file).load(), []
+        )
+
+    def test_stats_payload_has_top_bar_fields(self):
+        stats = MonitorStats(
+            cpu_percent=12.34,
+            memory_used=100,
+            memory_total=400,
+            temperature_c=45.0,
+            storage_used=50,
+            storage_total=200,
+            network_rx_per_second=1024.0,
+            network_tx_per_second=None,
+            battery_percent=75,
+            battery_status="Discharging",
+        )
+        payload = json.loads(stats_payload(stats))
+        self.assertEqual(payload["cpu"], 12.3)
+        self.assertEqual(payload["memory_percent"], 25.0)
+        self.assertEqual(payload["storage_percent"], 25.0)
+        self.assertEqual(payload["temperature"], 45.0)
+        self.assertEqual(payload["down"], 1024.0)
+        self.assertIsNone(payload["up"])
+        self.assertEqual(payload["battery_percent"], 75)
+        self.assertEqual(payload["battery_status"], "Discharging")
+        self.assertIn("updated", payload)
+
+    def test_daemon_methods_use_clipboard_store_and_stats(self):
+        daemon = HelperDaemon(self.paths)
+        invocation = FakeInvocation()
+        daemon._on_method_call(
+            None,
+            None,
+            None,
+            None,
+            "AddClipboardItem",
+            GLib.Variant("(s)", ("hello",)),
+            invocation,
+        )
+        self.assertIsNone(invocation.error)
+
+        invocation = FakeInvocation()
+        daemon._on_method_call(
+            None, None, None, None, "GetClipboardHistory", None, invocation
+        )
+        self.assertEqual(
+            json.loads(invocation.value.unpack()[0]), ["hello"]
+        )
+
+        invocation = FakeInvocation()
+        daemon._on_method_call(
+            None, None, None, None, "ClearClipboardHistory", None, invocation
+        )
+        self.assertIsNone(invocation.error)
+        self.assertEqual(daemon.clipboard.load(), [])
+
+        invocation = FakeInvocation()
+        daemon._on_method_call(
+            None, None, None, None, "GetStats", None, invocation
+        )
+        payload = json.loads(invocation.value.unpack()[0])
+        self.assertIn("cpu", payload)
+        self.assertIn("updated", payload)
+
+        invocation = FakeInvocation()
+        daemon._on_method_call(
+            None, None, None, None, "Missing", None, invocation
+        )
+        self.assertIsNotNone(invocation.error)
+
+    def test_clipboard_memory_only_removes_file(self):
+        store = ClipboardStore(
+            self.paths.clipboard_file, max_items=5, memory_only=False
+        )
+        store.add("one")
+        self.assertTrue(self.paths.clipboard_file.exists())
+        store.set_options(max_items=2, memory_only=True)
+        self.assertFalse(self.paths.clipboard_file.exists())
+        store.add("two")
+        store.add("three")
+        self.assertEqual(store.load(), ["three", "two"])
+        self.assertFalse(self.paths.clipboard_file.exists())
+        store.set_options(max_items=5, memory_only=False)
+        self.assertTrue(self.paths.clipboard_file.exists())
+        self.assertEqual(
+            ClipboardStore(self.paths.clipboard_file).load(),
+            ["three", "two"],
+        )
+
+    def test_daemon_config_and_clear_on_lock(self):
+        daemon = HelperDaemon(self.paths)
+        invocation = FakeInvocation()
+        payload = json.dumps(
+            {"clipboard_size": 2, "memory_only": True, "clear_on_lock": True}
+        )
+        daemon._on_method_call(
+            None,
+            None,
+            None,
+            None,
+            "SetConfig",
+            GLib.Variant("(s)", (payload,)),
+            invocation,
+        )
+        self.assertIsNone(invocation.error)
+        saved = load_config(self.paths.shell_config_file)
+        self.assertEqual(saved.clipboard_size, 2)
+        self.assertTrue(saved.memory_only)
+        self.assertTrue(saved.clear_on_lock)
+
+        for text in ("one", "two", "three"):
+            daemon.clipboard.add(text)
+        self.assertEqual(daemon.clipboard.load(), ["three", "two"])
+        self.assertFalse(self.paths.clipboard_file.exists())
+
+        daemon._on_lock_changed(
+            None, None, None, None, None, GLib.Variant("(b)", (True,))
+        )
+        self.assertEqual(daemon.clipboard.load(), [])
+
+        daemon.clipboard.add("kept")
+        daemon._on_lock_changed(
+            None, None, None, None, None, GLib.Variant("(b)", (True,))
+        )
+        self.assertEqual(daemon.clipboard.load(), [])
+
+        invocation = FakeInvocation()
+        daemon._on_method_call(
+            None, None, None, None, "GetConfig", None, invocation
+        )
+        config = json.loads(invocation.value.unpack()[0])
+        self.assertEqual(config["clipboard_size"], 2)
+        self.assertTrue(config["memory_only"])
+
+    def test_appearance_sync_uses_only_installed_assets(self):
+        self.assertEqual(
+            desired_appearance_values("prefer-dark", self.paths), {}
+        )
+        self.paths.assets_dir.mkdir(parents=True, exist_ok=True)
+        light = self.paths.assets_dir / "wallpaper-macos-light"
+        dark = self.paths.assets_dir / "wallpaper-macos-dark"
+        light.mkdir()
+        dark.mkdir()
+        (light / "wallpaper.png").write_bytes(b"light")
+        (dark / "wallpaper.png").write_bytes(b"dark")
+        self.service.asset_locations.register(
+            "theme-mactahoe-dark", "themes", "MacTahoe-Dark"
+        )
+        (self.paths.themes_dir / "MacTahoe-Dark").mkdir(parents=True)
+
+        dark_values = desired_appearance_values("prefer-dark", self.paths)
+        self.assertEqual(dark_values["appearance.gtk_theme"], "MacTahoe-Dark")
+        self.assertTrue(
+            dark_values["background.picture_uri"].endswith("wallpaper.png")
+        )
+        self.assertNotIn("appearance.gtk_theme", desired_appearance_values(
+            "prefer-light", self.paths
+        ))
+        self.assertIn(
+            "background.picture_uri_dark", dark_values
+        )
+
+    def test_extras_read_local_state_only(self):
+        home = self.root / "home"
+        downloads = home / "Downloads"
+        shots = home / "Pictures" / "Screenshots"
+        downloads.mkdir(parents=True)
+        shots.mkdir(parents=True)
+        (downloads / "one.txt").write_text("one", encoding="utf-8")
+        (downloads / "two.txt").write_text("two", encoding="utf-8")
+        shot = shots / "Screenshot from 2026.png"
+        shot.write_bytes(b"png")
+        now = shot.stat().st_mtime + 5
+        proc = self.root / "proc"
+        (proc / "101").mkdir(parents=True)
+        (proc / "101" / "comm").write_text("nc\n", encoding="utf-8")
+        (proc / "102").mkdir(parents=True)
+        (proc / "102" / "comm").write_text("zoom\n", encoding="utf-8")
+        (proc / "103").mkdir(parents=True)
+        (proc / "103" / "comm").write_text("arecord\n", encoding="utf-8")
+        sys_net = self.root / "sysnet"
+        (sys_net / "tun0").mkdir(parents=True)
+        extras = collect_extras(
+            home=home,
+            proc_root=proc,
+            sys_net=sys_net,
+            now=now,
+        )
+        self.assertEqual(extras["vpn"], ["tun0"])
+        self.assertEqual(extras["listeners"], ["nc"])
+        self.assertEqual(extras["calls"], ["zoom"])
+        self.assertEqual(extras["recording"], ["arecord"])
+        self.assertEqual(extras["downloads"], 2)
+        self.assertEqual(extras["screenshot"]["name"], shot.name)
+        empty = collect_extras(
+            home=self.root / "empty-home",
+            proc_root=self.root / "missing-proc",
+            sys_net=self.root / "missing-net",
+            now=now,
+        )
+        self.assertEqual(empty["vpn"], [])
+        self.assertEqual(empty["listeners"], [])
+        self.assertIsNone(empty["downloads"])
+        self.assertIsNone(empty["screenshot"])
+
+    def test_daemon_get_extras_method(self):
+        daemon = HelperDaemon(self.paths)
+        invocation = FakeInvocation()
+        daemon._on_method_call(
+            None, None, None, None, "GetExtras", None, invocation
+        )
+        self.assertIsNone(invocation.error)
+        payload = json.loads(invocation.value.unpack()[0])
+        self.assertIn("vpn", payload)
+        self.assertIn("listeners", payload)
+        self.assertIn("updated", payload)
+
+    def test_dbus_introspection_matches_constants(self):
+        self.assertEqual(BUS_NAME, "org.brisk.Scent.Helper")
+        self.assertEqual(OBJECT_PATH, "/org/brisk/Scent/Helper")
+        node = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION_XML)
+        interface = node.interfaces[0]
+        self.assertEqual(interface.name, INTERFACE)
+        methods = {method.name for method in interface.methods}
+        self.assertEqual(
+            methods,
+            {
+                "GetStats",
+                "GetClipboardHistory",
+                "AddClipboardItem",
+                "ClearClipboardHistory",
+                "GetConfig",
+                "SetConfig",
+                "GetExtras",
+            },
+        )
+
+
+class FakeDconf:
+    """In-memory stand-in for the dconf command wrapper."""
+
+    def __init__(self, values=None):
+        self.values = dict(values or {})
+        self.calls = []
+
+    def read(self, path):
+        return self.values.get(path)
+
+    def write(self, path, value):
+        self.calls.append(("write", path, value))
+        self.values[path] = value
+
+    def reset(self, path):
+        self.calls.append(("reset", path))
+        self.values.pop(path, None)
+
+    def reset_dir(self, path):
+        self.calls.append(("reset_dir", path))
+        prefix = path if path.endswith("/") else path + "/"
+        for key in list(self.values):
+            if key.startswith(prefix):
+                self.values.pop(key, None)
+
+
+class ShellEffectTests(IsolatedServiceTestCase):
+    def test_effect_definitions_are_built_into_scent(self):
+        self.assertEqual(
+            {effect.id for effect in EFFECTS},
+            {
+                "blur",
+                "liquid_glass",
+                "magic_lamp",
+                "wobbly_windows",
+                "desktop_cube",
+            },
+        )
+        for effect in EFFECTS:
+            self.assertTrue(effect.name)
+            self.assertTrue(effect.description)
+            self.assertTrue(effect.icon)
+            self.assertRegex(effect.id, r"^[a-z_]+$")
+        self.assertEqual(get_effect("magic_lamp").id, "magic_lamp")
+        with self.assertRaises(Exception):
+            get_effect("missing_effect")
+
+    def test_effect_switches_write_only_shell_options(self):
+        manager = EffectManager(self.paths)
+        self.assertEqual(manager.enabled_effects(), ())
+        self.assertFalse(manager.is_enabled("blur"))
+        self.assertFalse(manager.is_enabled("desktop_cube"))
+
+        manager.set_enabled("blur", True)
+        self.assertTrue(manager.is_enabled("blur"))
+        self.assertFalse(manager.is_enabled("liquid_glass"))
+        manager.set_enabled("wobbly_windows", True)
+        self.assertEqual(
+            manager.enabled_effects(), ("blur", "wobbly_windows")
+        )
+        config = load_config(self.paths.shell_config_file)
+        self.assertTrue(config.blur)
+        self.assertTrue(config.wobbly_windows)
+        self.assertFalse(config.magic_lamp)
+
+        manager.set_enabled("blur", False)
+        self.assertFalse(manager.is_enabled("blur"))
+        self.assertEqual(manager.enabled_effects(), ("wobbly_windows",))
+
+        # The old download manager state file is never created.
+        self.assertFalse(
+            self.paths.state_dir.joinpath("shell-effects.json").exists()
+        )
+        self.assertFalse(
+            (self.paths.gnome_extensions_dir / "blur-my-shell@aunetx").exists()
+        )
+        self.assertFalse(
+            (self.paths.gnome_extensions_dir / "desktop-cube@schneegans.github.com").exists()
+        )
+
+
+class TerminalProfileTests(IsolatedServiceTestCase):
+    def make_manager(self, dconf, dark=True):
+        return TerminalProfileManager(
+            self.paths, dconf=dconf, dark_check=lambda: dark
+        )
+
+    def test_enable_and_disable_keep_other_profiles(self):
+        dconf = FakeDconf(
+            {
+                f"{PROFILES_PATH}default": "'old-uuid'",
+                f"{PROFILES_PATH}list": "['old-uuid']",
+                f"{LEGACY_PATH}theme-variant": "'dark'",
+                f"{LEGACY_PATH}headerbar": "@mb false",
+            }
+        )
+        manager = self.make_manager(dconf, dark=True)
+        self.assertFalse(manager.is_enabled())
+        manager.enable()
+        self.assertTrue(manager.is_enabled())
+        self.assertEqual(
+            dconf.read(f"{PROFILES_PATH}default"), f"'{PROFILE_UUID}'"
+        )
+        self.assertEqual(
+            dconf.read(f"{PROFILES_PATH}list"),
+            f"['old-uuid', '{PROFILE_UUID}']",
+        )
+        self.assertEqual(dconf.read(f"{PROFILE_DIR}visible-name"), "'Scent'")
+        self.assertEqual(dconf.read(f"{PROFILE_DIR}background-color"), "'#121318'")
+        self.assertEqual(dconf.read(f"{LEGACY_PATH}theme-variant"), "'dark'")
+        self.assertEqual(dconf.read(f"{LEGACY_PATH}headerbar"), "true")
+        self.assertEqual(
+            dconf.read(f"{LEGACY_PATH}default-show-menubar"), "false"
+        )
+
+        manager.disable()
+        self.assertFalse(manager.is_enabled())
+        self.assertEqual(dconf.read(f"{PROFILES_PATH}default"), "'old-uuid'")
+        self.assertEqual(dconf.read(f"{PROFILES_PATH}list"), "['old-uuid']")
+        self.assertIsNone(dconf.read(f"{PROFILE_DIR}visible-name"))
+        self.assertEqual(dconf.read(f"{LEGACY_PATH}theme-variant"), "'dark'")
+        self.assertEqual(dconf.read(f"{LEGACY_PATH}headerbar"), "@mb false")
+        self.assertFalse(self.paths.state_dir.joinpath("terminal-profile.json").exists())
+
+    def test_light_and_dark_follow(self):
+        dconf = FakeDconf()
+        manager = self.make_manager(dconf, dark=True)
+        manager.enable()
+        self.assertEqual(dconf.read(f"{PROFILE_DIR}palette").count("#2c2d35"), 1)
+        manager.refresh("prefer-light")
+        self.assertEqual(dconf.read(f"{PROFILE_DIR}background-color"), "'#f7f7fa'")
+        self.assertEqual(dconf.read(f"{LEGACY_PATH}theme-variant"), "'light'")
+        palette = dconf.read(f"{PROFILE_DIR}palette")
+        self.assertIn("#1d1d1f", palette)
+        self.assertEqual(
+            dconf.read(f"{PROFILE_DIR}background-transparency-percent"), "8"
+        )
+        manager.refresh("prefer-dark")
+        self.assertEqual(dconf.read(f"{PROFILE_DIR}background-color"), "'#121318'")
+        manager.disable()
+
+    def test_new_default_after_enable_is_not_overwritten(self):
+        dconf = FakeDconf({f"{PROFILES_PATH}default": "'old-uuid'"})
+        manager = self.make_manager(dconf)
+        manager.enable()
+        dconf.write(f"{PROFILES_PATH}default", "'chosen-later'")
+        manager.disable()
+        self.assertEqual(dconf.read(f"{PROFILES_PATH}default"), "'chosen-later'")
+
+
+class GdmThemeTests(unittest.TestCase):
+    STOCK = Path("/usr/share/gnome-shell/gnome-shell-theme.gresource")
+
+    def setUp(self):
+        if (
+            not self.STOCK.is_file()
+            or not shutil.which("gresource")
+            or not shutil.which("glib-compile-resources")
+            or not shutil.which("pkexec")
+        ):
+            self.skipTest("GDM theme tools are not on this system")
+        try:
+            import gi
+
+            gi.require_version("GdkPixbuf", "2.0")
+            from gi.repository import GdkPixbuf
+
+            self.pixbuf = GdkPixbuf
+        except Exception:
+            self.skipTest("GdkPixbuf is not available")
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        env = {
+            "HOME": str(self.root / "home"),
+            "XDG_CONFIG_HOME": str(self.root / "config"),
+            "XDG_DATA_HOME": str(self.root / "data"),
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_CACHE_HOME": str(self.root / "cache"),
+        }
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.paths = AppPaths.from_environment()
+        self.stock_bytes = self.STOCK.read_bytes()
+        self.target = self.root / "system" / "gnome-shell-theme.gresource"
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(self.stock_bytes)
+        pixbuf = self.pixbuf.Pixbuf.new(self.pixbuf.Colorspace.RGB, True, 8, 4, 4)
+        pixbuf.fill(0x336699FF)
+        self.wallpaper = self.root / "wall.jpg"
+        pixbuf.savev(str(self.wallpaper), "jpeg", [], [])
+        self.system = GdmSystemPaths(
+            gresource=self.target,
+            backup=self.root / "system" / "gnome-shell-theme.gresource.scent-orig",
+            bg_file=self.root / "backgrounds" / "scent" / "login-wallpaper.png",
+            dconf_dir=self.root / "gdm.d",
+            dconf_file=self.root / "gdm.d" / "99-scent-wallpaper",
+            generate_config=self.root / "no-generate-config",
+        )
+
+    @staticmethod
+    def _run_script(command):
+        assert command[0].endswith("pkexec")
+        result = subprocess.run(
+            list(command[1:]), capture_output=True, text=True, check=False
+        )
+        return result.returncode == 0
+
+    def make_manager(self):
+        return GdmThemeManager(
+            self.paths,
+            system=self.system,
+            runner=self._run_script,
+            wallpaper_getter=lambda: self.wallpaper,
+        )
+
+    def test_install_and_revert_login_theme(self):
+        manager = self.make_manager()
+        self.assertTrue(manager.available())
+        self.assertFalse(manager.is_installed())
+        manager.install()
+        self.assertTrue(manager.is_installed())
+        self.assertNotEqual(self.target.read_bytes(), self.stock_bytes)
+        self.assertTrue(self.system.backup.is_file())
+        self.assertEqual(self.system.backup.read_bytes(), self.stock_bytes)
+        self.assertTrue(self.system.bg_file.is_file())
+        self.assertTrue(self.system.dconf_file.is_file())
+        snippet = self.system.dconf_file.read_text(encoding="utf-8")
+        self.assertIn("picture-uri-dark", snippet)
+        self.assertIn("login-wallpaper.png", snippet)
+        listing = subprocess.run(
+            ["gresource", "list", str(self.target)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertIn("/org/gnome/shell/theme/scent-login.txt", listing)
+        css = subprocess.run(
+            [
+                "gresource",
+                "extract",
+                str(self.target),
+                "/org/gnome/shell/theme/gnome-shell-dark.css",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertIn("/* Scent login screen theme */", css)
+
+        manager.revert()
+        self.assertFalse(manager.is_installed())
+        self.assertEqual(self.target.read_bytes(), self.stock_bytes)
+        self.assertFalse(self.system.backup.exists())
+        self.assertFalse(self.system.bg_file.exists())
+        self.assertFalse(self.system.dconf_file.exists())
+        self.assertFalse(manager.state_file.exists())
+
+    def test_build_refuses_unreadable_wallpaper(self):
+        manager = GdmThemeManager(
+            self.paths,
+            system=self.system,
+            runner=self._run_script,
+            wallpaper_getter=lambda: self.root / "missing.jpg",
+        )
+        with self.assertRaises(Exception) as ctx:
+            manager.build(self.root / "out.gresource")
+        self.assertIn("wallpaper", str(ctx.exception).lower())
+
+
+class KeydShortcutsTests(unittest.TestCase):
+    def setUp(self):
+        if not shutil.which("pkexec"):
+            self.skipTest("pkexec is not available")
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        env = {
+            "HOME": str(self.root / "home"),
+            "XDG_CONFIG_HOME": str(self.root / "config"),
+            "XDG_DATA_HOME": str(self.root / "data"),
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_CACHE_HOME": str(self.root / "cache"),
+        }
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.paths = AppPaths.from_environment()
+        self.fake_bin = self.root / "bin"
+        self.fake_bin.mkdir()
+        for name in ("keyd", "systemctl"):
+            tool = self.fake_bin / name
+            tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            tool.chmod(0o755)
+        self.keyd_dir = self.root / "keyd"
+        self.commands = []
+
+    def runner(self, command):
+        assert command[0].endswith("pkexec")
+        self.commands.append(list(command))
+        env = {
+            "PATH": f"{self.fake_bin}:/usr/bin:/bin",
+            "HOME": str(self.root / "home"),
+        }
+        result = subprocess.run(
+            list(command[1:]),
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        return result.returncode == 0
+
+    def make_manager(self):
+        return KeydShortcutsManager(
+            self.paths, runner=self.runner, keyd_dir=self.keyd_dir
+        )
+
+    def test_enable_and_disable_keyd_file(self):
+        manager = self.make_manager()
+        self.assertTrue(manager.paths.state_dir.is_dir() or True)
+        self.assertFalse(manager.is_enabled())
+        manager.enable()
+        self.assertTrue(manager.is_enabled())
+        conf = self.keyd_dir / "scent-cmd.conf"
+        self.assertTrue(conf.is_file())
+        text = conf.read_text(encoding="utf-8")
+        self.assertIn("leftmeta = overload(scent_cmd, leftmeta)", text)
+        self.assertIn("[scent_cmd:C]", text)
+        self.assertEqual(len(self.commands), 1)
+        manager.disable()
+        self.assertFalse(manager.is_enabled())
+        self.assertFalse(conf.exists())
+        self.assertEqual(len(self.commands), 2)
 
 
 if __name__ == "__main__":

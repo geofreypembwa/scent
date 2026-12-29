@@ -6,6 +6,70 @@ All notable changes to Scent are documented in this file.
 
 ### Added
 
+- Added **Shell Effects and Animations** on the Shell Add-ons page with one
+  switch each for **Shell Blur**, **Liquid Glass**, **Magic Lamp**, **Wobbly
+  Windows**, and **Desktop Cube**. The code for all five runs inside Scent
+  Shell (`effects/` modules) with no third-party download, no admin rights,
+  and no dconf changes. Blur and Liquid Glass are Scent's own code; Magic
+  Lamp, Wobbly Windows, and Desktop Cube are adapted from their
+  GPL-3.0-or-later sources with notices kept. Each switch sets one option in
+  `shell-config.json`, and Scent Shell applies it within about five seconds.
+- Added **Desktop Extras** on the Shell Add-ons page: **GNOME Terminal
+  Profile** (macOS-style `Scent` profile with saved and restored dconf keys,
+  light/dark follow through appearance sync), **GDM Login Screen Theme**
+  (builds the theme resource as the user from the stock resource, sets the
+  current wallpaper as login background, one `pkexec` step with backup and
+  revert), and **Super as Command Shortcuts** (keyd config written through one
+  `pkexec` step, installs keyd when missing, clean removal).
+- Added **Weather**, **Sunset and Sunrise**, and **Widget Gravity** options to
+  Scent Shell desktop widgets. Weather is opt-in and uses open-meteo.com only
+  while enabled; sunset/sunrise is computed locally from latitude and
+  longitude with no network; gravity gives the desktop widget a fall-and-bounce
+  with a `↓ Gravity` mark.
+
+- Added **Local Apple Resources** on Customize. Scent imports SF Pro and SF
+  Mono fonts, Apple app icons (building an `AppleLocal` icon theme), Apple
+  alert sounds (building an `AppleLocal` sound theme), and Apple wallpapers
+  from a user-chosen local folder such as `~/Downloads/apple`. Files are copied
+  only from that folder into user data directories and stay out of Scent's
+  package. Every item has one reversible switch.
+- Extended Scent Shell with desktop widget world clocks and Dynamic Island
+  indicators for VPN, listeners, call or microphone, downloads, and screenshots.
+  The helper now serves these indicators with its `GetExtras` D-Bus method.
+- Upgraded Scent's own shell extension into **Scent Shell** with optional
+  switches on the Shell Add-ons page: menu bar (Scent logo menu, focused app
+  name, hidden Activities), Dynamic Island (clock, MPRIS media controls, live
+  stats, clipboard, Quick Note, 5 minute timer), desktop clock and calendar
+  widgets, centered Dock with hover magnify, Control Center (Wi-Fi, night
+  light, dark style, Do Not Disturb, lock, settings), and Spotlight app search
+  on `Alt+Space`. The extension now includes compiled GSettings schemas.
+- Added clipboard options: history size 1–100, `Super+Shift+V` shortcut,
+  Memory Only mode (no history file on disk), and Clear on Lock. Scent Helper
+  exposes `GetConfig` and `SetConfig` on the session D-Bus.
+- Added GTK 3 traffic-light window controls as a separate managed CSS block
+  with its own backup and revert, covering GTK 3 apps such as GNOME Terminal.
+- Added **Auto Light/Dark Sync** on Customize. The Scent helper watches GNOME
+  color scheme changes and selects installed Scent themes and wallpapers that
+  match. It never downloads files.
+
+- Added a **Shell Add-ons** page with Scent's own two small GNOME Shell
+  extensions: **Top Bar Monitor** and **Clipboard History**. Each switch
+  copies the bundled extension files to
+  `~/.local/share/gnome-shell/extensions`, adds or removes its id in
+  `org.gnome.shell enabled-extensions`, and removes its files when turned off.
+  The page also shows the GNOME `Allow User Extensions` switch and the helper
+  service status. No root and no downloads.
+- Added the **Scent Helper** user service (`scent-helper.service`). It starts
+  only while a Scent extension is on and serves live system stats and a
+  25-item text clipboard history on the session D-Bus
+  (`org.brisk.Scent.Helper`). Clipboard history is stored in a private `0600`
+  file in `~/.local/state/scent/clipboard.json`.
+- Added a read-only **Compatibility** page. It shows the GNOME Shell version,
+  runtime library versions, the Fedora install command with a copy button,
+  how many registered controls are available, missing controls with reasons,
+  the enabled GNOME Shell extensions with overlap notes and stale entries, and
+  the features that still need a shell extension. It never changes settings,
+  installs extensions, or asks for root.
 - Added extension-free replacements for the enabled GNOME Shell extensions:
   power and keep-awake controls (Caffeine), screen blank and lock screen image
   controls (Lockscreen Studio and Customize Clock on Lock Screen), translucent
@@ -72,6 +136,11 @@ All notable changes to Scent are documented in this file.
 
 ### Changed
 
+- Fixed Scent Shell for GNOME Shell 51: desktop widgets and Spotlight use
+  `Clutter.Orientation.VERTICAL`, Spotlight lists installed apps through the
+  GNOME 51 app-system API, and feature build errors are logged instead of
+  hidden. The Dynamic Island now hides the duplicate native date menu while it
+  is on and restores it when turned off.
 - Multi-file assets now download each unique source file once, in parallel, and
   copy shared sources to symlink aliases.
 - File-backed assets now create missing destination folders before install, so

@@ -9,7 +9,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio
 
-from scent.window import ScentWindow
+from scent.ui.window import ScentWindow
 
 APP_ID = "com.brisk.desktop.scent"
 

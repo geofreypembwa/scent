@@ -6,6 +6,14 @@ All notable changes to Scent are documented in this file.
 
 ### Added
 
+- Changed the first preset to **macKali**. Applying it now sets up the
+  macKali v2 desktop shown in the macKali GitHub picture: MacTahoe Dark GTK
+  theme, MacTahoe cursors, Alpine Meadow wallpaper, macKali sound theme,
+  dark mode with blue accent, left traffic lights for GTK 4 and GTK 3,
+  rounded corners, a bottom dock, Dynamic Island, menu bar, desktop widgets,
+  Control Center, Spotlight, Blur, Liquid Glass, Magic Lamp, Wobbly Windows,
+  Desktop Cube, and the Scent terminal profile. The pinned assets download
+  only when the user presses Apply.
 - Added **Shell Effects and Animations** on the Shell Add-ons page with one
   switch each for **Shell Blur**, **Liquid Glass**, **Magic Lamp**, **Wobbly
   Windows**, and **Desktop Cube**. The code for all five runs inside Scent
@@ -136,6 +144,22 @@ All notable changes to Scent are documented in this file.
 
 ### Changed
 
+- Reorganized the codebase into domain packages under `scent/core/`
+  (`settings`, `transactions`, `assets`, `shell`, `integrations`,
+  `diagnostics`, and `workflows`) and moved the UI to `scent/ui/` with pages
+  under `scent/ui/pages/`. The old `scent/views/` package was removed and
+  package-relative data paths were corrected for the new layout.
+- Split the former monolithic test module into focused settings, service,
+  profile, asset, diagnostics, shell, and integration test modules with shared
+  fixtures in `tests/support.py`.
+- Preset application now reports expected unavailable assets, terminal
+  profile, add-ons, or shell options as skipped and rolls back completed
+  extras, shell configuration, terminal state, and settings when an
+  unexpected failure occurs.
+- Added a `docs/` documentation set covering architecture, features, safety,
+  Shell extensions, compatibility, testing, development, packaging, progress,
+  repository rules, and third-party notices, and shortened the README around
+  those references.
 - Fixed Scent Shell for GNOME Shell 51: desktop widgets and Spotlight use
   `Clutter.Orientation.VERTICAL`, Spotlight lists installed apps through the
   GNOME 51 app-system API, and feature build errors are logged instead of

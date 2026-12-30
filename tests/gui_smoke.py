@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Display-gated GUI smoke test for Scent's views and profile actions."""
+"""Display-gated GUI smoke test for Scent's pages and profile actions."""
 
 from __future__ import annotations
 
@@ -24,11 +24,11 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, GLib, Gtk
 
-from scent.core.gsettings import SettingSpec
+from scent.core.settings.gsettings import SettingSpec
 from scent.core.paths import AppPaths
-from scent.views.common import confirm_action
-from scent.window import ScentWindow
-from tests.test_core import FakeBackend, target_id
+from scent.ui.common import confirm_action
+from scent.ui.window import ScentWindow
+from tests.support import FakeBackend, target_id
 
 
 def has_display() -> bool:
@@ -313,7 +313,7 @@ def run_fake_backend_smoke(root: Path) -> None:
     assert not window.stack.get_page(window.search_view).get_visible()
     assert windows._rows["windows.double_click"][1].get_visible()
 
-    with mock.patch("scent.views.capability_view.confirm_action") as confirm:
+    with mock.patch("scent.ui.pages.capability.confirm_action") as confirm:
         appearance._on_reset_clicked(None, "appearance.animations")
         assert confirm.called
         confirm.call_args.kwargs["on_confirm"]()
@@ -368,7 +368,7 @@ def run_fake_backend_smoke(root: Path) -> None:
     names = [profile.name for profile in window.profile_manager.list_saved_profiles()]
     assert names == ["Imported Smoke Profile", "Smoke Profile"]
 
-    with mock.patch("scent.views.profiles_view.confirm_action") as confirm:
+    with mock.patch("scent.ui.pages.profiles.confirm_action") as confirm:
         profiles._import_from_path(export_path, overwrite=False)
         assert confirm.called
         confirm.call_args.kwargs["on_confirm"]()

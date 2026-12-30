@@ -94,8 +94,21 @@ sdist = Path(sys.argv[2])
 with zipfile.ZipFile(wheel) as archive:
     names = set(archive.namelist())
     assert "scent/app.py" in names, "wheel is missing scent.app"
-    assert "scent/views/profiles_view.py" in names, "wheel is missing views"
-    assert "scent/views/capability_view.py" in names, "wheel is missing generated views"
+    assert "scent/ui/window.py" in names, "wheel is missing the main window"
+    assert (
+        "scent/ui/pages/capability.py" in names
+    ), "wheel is missing generated capability pages"
+    assert "scent/ui/pages/profiles.py" in names, "wheel is missing profiles page"
+    assert (
+        "scent/core/settings/registry.py" in names
+    ), "wheel is missing settings registry"
+    assert (
+        "scent/core/transactions/service.py" in names
+    ), "wheel is missing transaction service"
+    assert (
+        "scent/data/extensions/scent-monitor@brisk.desktop/metadata.json"
+        in names
+    ), "wheel is missing the Scent Shell extension"
     assert (
         "scent_desktop-0.0.1.data/data/share/applications/"
         "com.brisk.desktop.scent.desktop" in names
@@ -122,8 +135,16 @@ with tarfile.open(sdist) as archive:
         "CHANGELOG.md",
         "MANIFEST.in",
         "scent/__init__.py",
-        "scent/core/service.py",
-        "tests/test_core.py",
+        "scent/core/settings/registry.py",
+        "scent/core/transactions/service.py",
+        "scent/core/workflows/presets.py",
+        "scent/ui/window.py",
+        "scent/ui/pages/capability.py",
+        "docs/README.md",
+        "docs/AGENTS.md",
+        "docs/PROGRESS.md",
+        "tests/support.py",
+        "tests/test_service.py",
         "tests/gui_smoke.py",
         "tests/verify.sh",
         "data/com.brisk.desktop.scent.desktop",
@@ -163,7 +184,12 @@ PY
 
 if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; then
     step "Installed scent entry point launches in isolated state"
-    env -u PYTHONPATH \
+    if command -v dbus-run-session >/dev/null 2>&1; then
+        DBUS_RUN=(dbus-run-session --)
+    else
+        DBUS_RUN=()
+    fi
+    "${DBUS_RUN[@]}" env -u PYTHONPATH \
         -u SCENT_GTK4_CSS_PATH \
         -u SCENT_PROFILES_DIR \
         XDG_CONFIG_HOME="$TMP_DIR/xdg-config" \

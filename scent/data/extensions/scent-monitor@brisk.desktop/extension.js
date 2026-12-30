@@ -940,13 +940,18 @@ async function soupGetJson(session, url, cancellable) {
 function calendarText(date) {
     const year = date.getFullYear();
     const month = date.getMonth();
+    const today = date.getDate();
     const first = new Date(year, month, 1);
     const days = new Date(year, month + 1, 0).getDate();
-    const startDay = (first.getDay() + 6) % 7;
-    const lines = ['Mo Tu We Th Fr Sa Su'];
+    const startDay = first.getDay(); // 0 = Sunday
+    const lines = ['Su Mo Tu We Th Fr Sa'];
     let line = '   '.repeat(startDay);
     for (let day = 1; day <= days; day++) {
-        line += String(day).padStart(2, ' ') + ' ';
+        const padded = String(day).padStart(2, ' ');
+        const cell = (day === today)
+            ? `<span color="#ff3b30" font_weight="bold">${padded}</span>`
+            : padded;
+        line += cell + ' ';
         if ((startDay + day) % 7 === 0) {
             lines.push(line.trimEnd());
             line = '';
@@ -972,7 +977,7 @@ class DesktopWidgetsFeature {
         this._world = new St.Label({style_class: 'scent-widget-date'});
         this._weather = new St.Label({style_class: 'scent-widget-date'});
         this._sun = new St.Label({style_class: 'scent-widget-date'});
-        this._calendar = new St.Label({style_class: 'scent-widget-calendar'});
+        this._calendar = new St.Label({style_class: 'scent-widget-calendar', use_markup: true});
         this._gravityLabel = new St.Label({
             text: '↓ Gravity',
             style_class: 'scent-widget-date',
@@ -1042,8 +1047,8 @@ class DesktopWidgetsFeature {
             const [, naturalWidth] = this._actor.get_preferred_width(-1);
             const [, naturalHeight] = this._actor.get_preferred_height(naturalWidth);
             this._actor.set_position(
-                monitor.x + monitor.width - naturalWidth - 28,
-                monitor.y + monitor.height - naturalHeight - 28);
+                monitor.x + 28,
+                monitor.y + 48);
         } catch (e) {
             // Keep the last position.
         }
@@ -1172,7 +1177,7 @@ class DesktopWidgetsFeature {
             }
             const url = 'https://api.open-meteo.com/v1/forecast?' +
                 `latitude=${lat}&longitude=${lon}` +
-                '&current=temperature_2m,weather_code&timezone=auto&forecast_days=1';
+                '&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1';
             const weather = await soupGetJson(session, url, cancellable);
             if (seq !== this._weatherSeq || this._destroyed || cancellable.is_cancelled())
                 return;
@@ -1183,6 +1188,10 @@ class DesktopWidgetsFeature {
                 temp: Math.round(Number(temp)),
                 code: Number(weather.current.weather_code ?? 0),
                 place: placeName,
+                high: (weather?.daily?.temperature_2m_max?.[0] !== undefined)
+                    ? Math.round(Number(weather.daily.temperature_2m_max[0])) : null,
+                low: (weather?.daily?.temperature_2m_min?.[0] !== undefined)
+                    ? Math.round(Number(weather.daily.temperature_2m_min[0])) : null,
             };
             this._weatherError = '';
         } catch (e) {
@@ -1214,7 +1223,10 @@ class DesktopWidgetsFeature {
             return;
         }
         const data = this._weatherData;
-        this._weather.text = `${weatherText(data.code)} ${data.temp}°C · ${data.place}`;
+        const range = (data.high !== null && data.low !== null)
+            ? ` · H ${data.high}° L ${data.low}°`
+            : '';
+        this._weather.text = `${weatherText(data.code)} ${data.temp}°C${range} · ${data.place}`;
     }
 
     _updateSunLabel() {
